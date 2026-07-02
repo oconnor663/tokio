@@ -1,5 +1,5 @@
+use core::async_iter::AsyncIterator;
 use core::future::Future;
-use futures_core::Stream;
 
 mod all;
 use all::AllFuture;
@@ -70,7 +70,7 @@ cfg_time! {
     pub use chunks_timeout::ChunksTimeout;
 }
 
-/// An extension trait for the [`Stream`] trait that provides a variety of
+/// An extension trait for the [`AsyncIterator`] trait that provides a variety of
 /// convenient combinator functions.
 ///
 /// Be aware that the `Stream` trait in Tokio is a re-export of the trait found
@@ -100,10 +100,10 @@ cfg_time! {
 /// # }
 /// ```
 ///
-/// [`Stream`]: crate::Stream
+/// [`AsyncIterator`]: std::async_iter::AsyncIterator
 /// [futures]: https://docs.rs/futures
 /// [futures-StreamExt]: https://docs.rs/futures/0.3/futures/stream/trait.StreamExt.html
-pub trait StreamExt: Stream {
+pub trait StreamExt: AsyncIterator {
     /// Consumes and returns the next value in the stream or `None` if the
     /// stream is finished.
     ///
@@ -185,7 +185,7 @@ pub trait StreamExt: Stream {
     /// ```
     fn try_next<T, E>(&mut self) -> TryNext<'_, Self>
     where
-        Self: Stream<Item = Result<T, E>> + Unpin,
+        Self: AsyncIterator<Item = Result<T, E>> + Unpin,
     {
         TryNext::new(self)
     }
@@ -331,12 +331,11 @@ pub trait StreamExt: Stream {
     /// # Examples
     ///
     /// ```
-    /// use tokio_stream::{StreamExt, Stream};
+    /// use tokio_stream::{StreamExt, wrappers::ReceiverStream};
     /// use tokio::sync::mpsc;
     /// use tokio::time;
     ///
     /// use std::time::Duration;
-    /// use std::pin::Pin;
     ///
     /// # /*
     /// #[tokio::main]
@@ -344,21 +343,12 @@ pub trait StreamExt: Stream {
     /// # #[tokio::main(flavor = "current_thread")]
     /// async fn main() {
     /// # time::pause();
-    ///     let (tx1, mut rx1) = mpsc::channel::<usize>(10);
-    ///     let (tx2, mut rx2) = mpsc::channel::<usize>(10);
+    ///     let (tx1, rx1) = mpsc::channel::<usize>(10);
+    ///     let (tx2, rx2) = mpsc::channel::<usize>(10);
     ///
-    ///     // Convert the channels to a `Stream`.
-    ///     let rx1 = Box::pin(async_stream::stream! {
-    ///           while let Some(item) = rx1.recv().await {
-    ///               yield item;
-    ///           }
-    ///     }) as Pin<Box<dyn Stream<Item = usize> + Send>>;
-    ///
-    ///     let rx2 = Box::pin(async_stream::stream! {
-    ///           while let Some(item) = rx2.recv().await {
-    ///               yield item;
-    ///           }
-    ///     }) as Pin<Box<dyn Stream<Item = usize> + Send>>;
+    ///     // Convert the channels to async iterators.
+    ///     let rx1 = ReceiverStream::new(rx1);
+    ///     let rx2 = ReceiverStream::new(rx2);
     ///
     ///     let mut rx = rx1.merge(rx2);
     ///
@@ -397,7 +387,7 @@ pub trait StreamExt: Stream {
     /// ```
     fn merge<U>(self, other: U) -> Merge<Self, U>
     where
-        U: Stream<Item = Self::Item>,
+        U: AsyncIterator<Item = Self::Item>,
         Self: Sized,
     {
         Merge::new(self, other)
@@ -489,7 +479,10 @@ pub trait StreamExt: Stream {
     /// # Examples
     ///
     /// ```
-    /// use tokio_stream::{Stream, StreamExt};
+    /// #![feature(async_iterator)]
+    ///
+    /// use core::async_iter::{AsyncIterator, PollNext};
+    /// use tokio_stream::StreamExt;
     ///
     /// use std::pin::Pin;
     /// use std::task::{Context, Poll};
@@ -499,19 +492,23 @@ pub trait StreamExt: Stream {
     ///     state: i32,
     /// }
     ///
-    /// impl Stream for Alternate {
+    /// impl AsyncIterator for Alternate {
     ///     type Item = i32;
     ///
-    ///     fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<i32>> {
+    ///     fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> PollNext<i32> {
     ///         let val = self.state;
     ///         self.state = self.state + 1;
     ///
     ///         // if it's even, Some(i32), else None
     ///         if val % 2 == 0 {
-    ///             Poll::Ready(Some(val))
+    ///             PollNext::Item(val)
     ///         } else {
-    ///             Poll::Ready(None)
+    ///             PollNext::Done
     ///         }
+    ///     }
+    ///
+    ///     fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+    ///         Poll::Ready(())
     ///     }
     /// }
     ///
@@ -809,7 +806,7 @@ pub trait StreamExt: Stream {
     /// ```
     fn chain<U>(self, other: U) -> Chain<Self, U>
     where
-        U: Stream<Item = Self::Item>,
+        U: AsyncIterator<Item = Self::Item>,
         Self: Sized,
     {
         Chain::new(self, other)
@@ -1210,7 +1207,7 @@ pub trait StreamExt: Stream {
     }
 }
 
-impl<St: ?Sized> StreamExt for St where St: Stream {}
+impl<St: ?Sized> StreamExt for St where St: AsyncIterator {}
 
 /// Merge the size hints from two streams.
 fn merge_size_hints(

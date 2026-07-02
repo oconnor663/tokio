@@ -1,4 +1,5 @@
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
+use std::collections::VecDeque;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use super::ReusableBoxFuture;
 /// [`Semaphore`]: tokio::sync::Semaphore
 pub struct PollSemaphore {
     semaphore: Arc<Semaphore>,
+    ready: VecDeque<OwnedSemaphorePermit>,
     permit_fut: Option<(
         u32, // The number of permits requested.
         ReusableBoxFuture<'static, Result<OwnedSemaphorePermit, AcquireError>>,
@@ -23,6 +25,7 @@ impl PollSemaphore {
     pub fn new(semaphore: Arc<Semaphore>) -> Self {
         Self {
             semaphore,
+            ready: VecDeque::new(),
             permit_fut: None,
         }
     }
@@ -77,6 +80,12 @@ impl PollSemaphore {
         cx: &mut Context<'_>,
         permits: u32,
     ) -> Poll<Option<OwnedSemaphorePermit>> {
+        if permits == 1 {
+            if let Some(permit) = self.ready.pop_front() {
+                return Poll::Ready(Some(permit));
+            }
+        }
+
         let permit_future = match self.permit_fut.as_mut() {
             Some((prev_permits, fut)) if *prev_permits == permits => fut,
             Some((old_permits, fut_box)) => {
@@ -142,11 +151,31 @@ impl PollSemaphore {
     }
 }
 
-impl Stream for PollSemaphore {
+impl AsyncIterator for PollSemaphore {
     type Item = OwnedSemaphorePermit;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<OwnedSemaphorePermit>> {
-        Pin::into_inner(self).poll_acquire(cx)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<OwnedSemaphorePermit> {
+        match Pin::into_inner(self).poll_acquire(cx) {
+            Poll::Ready(Some(permit)) => PollNext::Item(permit),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = Pin::into_inner(self);
+
+        if this.permit_fut.is_none() {
+            return Poll::Ready(());
+        }
+
+        loop {
+            match this.poll_acquire(cx) {
+                Poll::Ready(Some(permit)) => this.ready.push_back(permit),
+                Poll::Ready(None) => return Poll::Ready(()),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
     }
 }
 

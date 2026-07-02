@@ -1,9 +1,10 @@
 #![allow(clippy::diverging_sub_expression)]
+#![feature(async_iterator)]
 
 use std::rc::Rc;
 
 #[allow(dead_code)]
-type BoxStream<T> = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = T>>>;
+type BoxStream<T> = std::pin::Pin<Box<dyn core::async_iter::AsyncIterator<Item = T>>>;
 
 #[allow(dead_code)]
 fn require_send<T: Send>(_t: &T) {}

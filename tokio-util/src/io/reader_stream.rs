@@ -1,5 +1,5 @@
 use bytes::{Bytes, BytesMut};
-use futures_core::stream::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use pin_project_lite::pin_project;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -88,16 +88,16 @@ impl<R: AsyncRead> ReaderStream<R> {
     }
 }
 
-impl<R: AsyncRead> Stream for ReaderStream<R> {
+impl<R: AsyncRead> AsyncIterator for ReaderStream<R> {
     type Item = std::io::Result<Bytes>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         use crate::util::poll_read_buf;
 
         let mut this = self.as_mut().project();
 
         let reader = match this.reader.as_pin_mut() {
             Some(r) => r,
-            None => return Poll::Ready(None),
+            None => return PollNext::Done,
         };
 
         if this.buf.capacity() == 0 {
@@ -105,19 +105,23 @@ impl<R: AsyncRead> Stream for ReaderStream<R> {
         }
 
         match poll_read_buf(reader, cx, &mut this.buf) {
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => PollNext::Pending,
             Poll::Ready(Err(err)) => {
                 self.project().reader.set(None);
-                Poll::Ready(Some(Err(err)))
+                PollNext::Item(Err(err))
             }
             Poll::Ready(Ok(0)) => {
                 self.project().reader.set(None);
-                Poll::Ready(None)
+                PollNext::Done
             }
             Poll::Ready(Ok(_)) => {
                 let chunk = this.buf.split();
-                Poll::Ready(Some(Ok(chunk.freeze())))
+                PollNext::Item(Ok(chunk.freeze()))
             }
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }

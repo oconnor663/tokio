@@ -1,12 +1,14 @@
 #![warn(rust_2018_idioms)]
+#![feature(async_iterator)]
+
+use core::async_iter::AsyncIterator;
 
 use tokio::io::{AsyncRead, ReadBuf};
-use tokio_test::assert_ready;
 use tokio_test::task;
+use tokio_test::{assert_pending, assert_ready};
 use tokio_util::codec::{Decoder, FramedRead};
 
 use bytes::{Buf, BytesMut};
-use futures::Stream;
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
@@ -129,7 +131,7 @@ fn read_not_ready() {
     let mut framed = FramedRead::new(mock, U32Decoder);
 
     task.enter(|cx, _| {
-        assert!(pin!(framed).poll_next(cx).is_pending());
+        assert_pending!(pin!(framed).poll_next(cx));
         assert_read!(pin!(framed).poll_next(cx), 0);
         assert_read!(pin!(framed).poll_next(cx), 1);
         assert!(assert_ready!(pin!(framed).poll_next(cx)).is_none());
@@ -147,7 +149,7 @@ fn read_partial_then_not_ready() {
     let mut framed = FramedRead::new(mock, U32Decoder);
 
     task.enter(|cx, _| {
-        assert!(pin!(framed).poll_next(cx).is_pending());
+        assert_pending!(pin!(framed).poll_next(cx));
         assert_read!(pin!(framed).poll_next(cx), 0);
         assert_read!(pin!(framed).poll_next(cx), 1);
         assert_read!(pin!(framed).poll_next(cx), 2);
@@ -205,7 +207,7 @@ fn read_partial_would_block_then_err() {
     let mut framed = FramedRead::new(mock, U32Decoder);
 
     task.enter(|cx, _| {
-        assert!(pin!(framed).poll_next(cx).is_pending());
+        assert_pending!(pin!(framed).poll_next(cx));
         assert_eq!(
             io::ErrorKind::Other,
             assert_ready!(pin!(framed).poll_next(cx))

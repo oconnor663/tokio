@@ -1,5 +1,9 @@
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
 use std::iter;
-use tokio_stream::{self as stream, Stream};
+use tokio_stream::{self as stream};
 use tokio_test::{assert_pending, assert_ready, task};
 
 #[tokio::test]
@@ -7,7 +11,7 @@ async fn coop() {
     let mut stream = task::spawn(stream::iter(iter::repeat(1)));
 
     for _ in 0..10_000 {
-        if stream.poll_next().is_pending() {
+        if matches!(stream.poll_next(), PollNext::Pending) {
             tokio::task::yield_now().await;
             assert!(stream.is_woken());
             return;
@@ -27,7 +31,10 @@ async fn test_iter_coop_budget() {
 
     for i in 0..limit {
         let res = stream.poll_next();
-        assert!(res.is_ready(), "Should be ready at index {i}");
+        assert!(
+            matches!(res, PollNext::Item(_)),
+            "Should be ready at index {i}"
+        );
     }
 
     // Next poll should be pending

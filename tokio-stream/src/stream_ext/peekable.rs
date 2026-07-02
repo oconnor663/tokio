@@ -1,7 +1,7 @@
+use core::async_iter::{AsyncIterator, PollNext};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures_core::Stream;
 use pin_project_lite::pin_project;
 
 use crate::stream_ext::Fuse;
@@ -9,14 +9,14 @@ use crate::StreamExt;
 
 pin_project! {
     /// Stream returned by the [`peekable`](super::StreamExt::peekable) method.
-    pub struct Peekable<T: Stream> {
+pub struct Peekable<T: AsyncIterator> {
         peek: Option<T::Item>,
         #[pin]
         stream: Fuse<T>,
     }
 }
 
-impl<T: Stream> Peekable<T> {
+impl<T: AsyncIterator> Peekable<T> {
     pub(crate) fn new(stream: T) -> Self {
         let stream = stream.fuse();
         Self { peek: None, stream }
@@ -36,15 +36,28 @@ impl<T: Stream> Peekable<T> {
     }
 }
 
-impl<T: Stream> Stream for Peekable<T> {
+impl<T: AsyncIterator> AsyncIterator for Peekable<T> {
     type Item = T::Item;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         let this = self.project();
         if let Some(it) = this.peek.take() {
-            Poll::Ready(Some(it))
+            PollNext::Item(it)
         } else {
             this.stream.poll_next(cx)
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().stream.poll_progress(cx)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let peek_len = usize::from(self.peek.is_some());
+        let (lower, upper) = self.stream.size_hint();
+        (
+            lower.saturating_add(peek_len),
+            upper.and_then(|upper| upper.checked_add(peek_len)),
+        )
     }
 }

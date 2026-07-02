@@ -13,6 +13,13 @@
 use std::hint::black_box;
 use tokio::runtime::{self, Handle};
 
+fn assert_contains_frame(trace: &str, frame: &str) {
+    assert!(
+        trace.contains(frame),
+        "missing frame {frame:?} in:\n{trace}"
+    );
+}
+
 #[inline(never)]
 async fn a() {
     black_box(b()).await
@@ -49,10 +56,10 @@ fn current_thread() {
             let id = task.id();
             let trace = task.trace().to_string();
             eprintln!("\n\n{id}:\n{trace}\n\n");
-            assert!(trace.contains("dump::a"));
-            assert!(trace.contains("dump::b"));
-            assert!(trace.contains("dump::c"));
-            assert!(trace.contains("tokio::task::yield_now"));
+            assert_contains_frame(&trace, "::a at ");
+            assert_contains_frame(&trace, "::b at ");
+            assert_contains_frame(&trace, "::c at ");
+            assert_contains_frame(&trace, "::task::yield_now::yield_now");
         }
     }
 
@@ -87,10 +94,10 @@ fn multi_thread() {
             let id = task.id();
             let trace = task.trace().to_string();
             eprintln!("\n\n{id}:\n{trace}\n\n");
-            assert!(trace.contains("dump::a"));
-            assert!(trace.contains("dump::b"));
-            assert!(trace.contains("dump::c"));
-            assert!(trace.contains("tokio::task::yield_now"));
+            assert_contains_frame(&trace, "::a at ");
+            assert_contains_frame(&trace, "::b at ");
+            assert_contains_frame(&trace, "::c at ");
+            assert_contains_frame(&trace, "::task::yield_now::yield_now");
         }
     }
 

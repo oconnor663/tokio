@@ -1,7 +1,7 @@
 use crate::codec::framed_impl::{FramedImpl, ReadFrame};
 use crate::codec::Decoder;
 
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use tokio::io::AsyncRead;
 
 use bytes::BytesMut;
@@ -164,15 +164,19 @@ impl<T, D> FramedRead<T, D> {
 }
 
 // This impl just defers to the underlying FramedImpl
-impl<T, D> Stream for FramedRead<T, D>
+impl<T, D> AsyncIterator for FramedRead<T, D>
 where
     T: AsyncRead,
     D: Decoder,
 {
     type Item = Result<D::Item, D::Error>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         self.project().inner.poll_next(cx)
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().inner.poll_progress(cx)
     }
 }
 

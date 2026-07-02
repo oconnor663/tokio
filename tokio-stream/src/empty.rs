@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::marker::PhantomData;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -37,19 +36,26 @@ pub const fn empty<T>() -> Empty<T> {
     Empty(PhantomData)
 }
 
-impl<T> Stream for Empty<T> {
+impl<T> AsyncIterator for Empty<T> {
     type Item = T;
 
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<T>> {
+    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> PollNext<T> {
         #[cfg(feature = "rt")]
         {
             use tokio::task::coop;
 
-            let coop = std::task::ready!(coop::poll_proceed(_cx));
+            let coop = match coop::poll_proceed(_cx) {
+                Poll::Ready(coop) => coop,
+                Poll::Pending => return PollNext::Pending,
+            };
             coop.made_progress();
         }
 
-        Poll::Ready(None)
+        PollNext::Done
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

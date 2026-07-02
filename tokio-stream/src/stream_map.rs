@@ -1,10 +1,10 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::hash::Hash;
 use std::pin::Pin;
-use std::task::{ready, Context, Poll};
+use std::task::{Context, Poll};
 
 /// Combine many streams into one, indexing each source stream with a unique
 /// key.
@@ -61,27 +61,17 @@ use std::task::{ready, Context, Poll};
 /// Merging two streams, then remove them after receiving the first value
 ///
 /// ```
-/// use tokio_stream::{StreamExt, StreamMap, Stream};
+/// use tokio_stream::{StreamExt, StreamMap, wrappers::ReceiverStream};
 /// use tokio::sync::mpsc;
-/// use std::pin::Pin;
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-/// let (tx1, mut rx1) = mpsc::channel::<usize>(10);
-/// let (tx2, mut rx2) = mpsc::channel::<usize>(10);
+/// let (tx1, rx1) = mpsc::channel::<usize>(10);
+/// let (tx2, rx2) = mpsc::channel::<usize>(10);
 ///
-/// // Convert the channels to a `Stream`.
-/// let rx1 = Box::pin(async_stream::stream! {
-///     while let Some(item) = rx1.recv().await {
-///         yield item;
-///     }
-/// }) as Pin<Box<dyn Stream<Item = usize> + Send>>;
-///
-/// let rx2 = Box::pin(async_stream::stream! {
-///     while let Some(item) = rx2.recv().await {
-///         yield item;
-///     }
-/// }) as Pin<Box<dyn Stream<Item = usize> + Send>>;
+/// // Convert the channels to async iterators.
+/// let rx1 = ReceiverStream::new(rx1);
+/// let rx2 = ReceiverStream::new(rx2);
 ///
 /// tokio::spawn(async move {
 ///     tx1.send(1).await.unwrap();
@@ -126,20 +116,20 @@ use std::task::{ready, Context, Poll};
 /// sent to the client over a socket.
 ///
 /// ```no_run
-/// use tokio_stream::{Stream, StreamExt, StreamMap};
+/// use tokio_stream::{StreamExt, StreamMap};
 ///
 /// enum Command {
 ///     Join(String),
 ///     Leave(String),
 /// }
 ///
-/// fn commands() -> impl Stream<Item = Command> {
+/// fn commands() -> tokio_stream::Pending<Command> {
 ///     // Streams in user commands by parsing `stdin`.
 /// # tokio_stream::pending()
 /// }
 ///
 /// // Join a channel, returns a stream of messages received on the channel.
-/// fn join(channel: &str) -> impl Stream<Item = String> + Unpin {
+/// fn join(channel: &str) -> tokio_stream::Pending<String> {
 ///     // left as an exercise to the reader
 /// # tokio_stream::pending()
 /// }
@@ -202,12 +192,21 @@ use std::task::{ready, Context, Poll};
 /// ```
 
 #[derive(Debug)]
-pub struct StreamMap<K, V> {
+pub struct StreamMap<K, V: AsyncIterator> {
     /// Streams stored in the map
     entries: Vec<(K, V)>,
+    buffered: Vec<bool>,
+    pending: Vec<bool>,
+    ids: Vec<u64>,
+    yielded: Vec<u64>,
+    next_id: u64,
+    ready: VecDeque<(u64, K, V::Item)>,
 }
 
-impl<K, V> StreamMap<K, V> {
+impl<K, V> StreamMap<K, V>
+where
+    V: AsyncIterator,
+{
     /// An iterator visiting all key-value pairs in arbitrary order.
     ///
     /// The iterator element type is `&'a (K, V)`.
@@ -267,7 +266,15 @@ impl<K, V> StreamMap<K, V> {
     /// let map: StreamMap<&str, Pending<()>> = StreamMap::new();
     /// ```
     pub fn new() -> StreamMap<K, V> {
-        StreamMap { entries: vec![] }
+        StreamMap {
+            entries: vec![],
+            buffered: vec![],
+            pending: vec![],
+            ids: vec![],
+            yielded: vec![],
+            next_id: 0,
+            ready: VecDeque::new(),
+        }
     }
 
     /// Creates an empty `StreamMap` with the specified capacity.
@@ -285,6 +292,12 @@ impl<K, V> StreamMap<K, V> {
     pub fn with_capacity(capacity: usize) -> StreamMap<K, V> {
         StreamMap {
             entries: Vec::with_capacity(capacity),
+            buffered: Vec::with_capacity(capacity),
+            pending: Vec::with_capacity(capacity),
+            ids: Vec::with_capacity(capacity),
+            yielded: Vec::new(),
+            next_id: 0,
+            ready: VecDeque::new(),
         }
     }
 
@@ -421,6 +434,11 @@ impl<K, V> StreamMap<K, V> {
     /// ```
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.buffered.clear();
+        self.pending.clear();
+        self.ids.clear();
+        self.yielded.clear();
+        self.ready.clear();
     }
 
     /// Insert a key-stream pair into the map.
@@ -449,6 +467,10 @@ impl<K, V> StreamMap<K, V> {
     {
         let ret = self.remove(&k);
         self.entries.push((k, stream));
+        self.buffered.push(false);
+        self.pending.push(false);
+        self.ids.push(self.next_id);
+        self.next_id = self.next_id.wrapping_add(1);
 
         ret
     }
@@ -475,6 +497,11 @@ impl<K, V> StreamMap<K, V> {
     {
         for i in 0..self.entries.len() {
             if self.entries[i].0.borrow() == k {
+                let id = self.ids.swap_remove(i);
+                self.buffered.swap_remove(i);
+                self.pending.swap_remove(i);
+                self.ready.retain(|(ready_id, _, _)| *ready_id != id);
+                self.yielded.retain(|yielded_id| *yielded_id != id);
                 return Some(self.entries.swap_remove(i).1);
             }
         }
@@ -515,21 +542,74 @@ impl<K, V> StreamMap<K, V> {
 impl<K, V> StreamMap<K, V>
 where
     K: Unpin,
-    V: Stream + Unpin,
+    V: AsyncIterator + Unpin,
 {
-    /// Polls the next value, includes the vec entry index
-    fn poll_next_entry(&mut self, cx: &mut Context<'_>) -> Poll<Option<(usize, V::Item)>> {
+    fn remove_entry_at(&mut self, idx: usize) {
+        let id = self.ids.swap_remove(idx);
+        self.buffered.swap_remove(idx);
+        self.pending.swap_remove(idx);
+        self.ready.retain(|(ready_id, _, _)| *ready_id != id);
+        self.yielded.retain(|yielded_id| *yielded_id != id);
+        self.entries.swap_remove(idx);
+    }
+
+    fn mark_yielded(&mut self, id: u64) {
+        self.yielded.push(id);
+    }
+
+    fn mark_unbuffered(&mut self, id: u64) {
+        if let Some(idx) = self.ids.iter().position(|entry_id| *entry_id == id) {
+            self.buffered[idx] = false;
+        }
+    }
+
+    fn pop_ready(&mut self) -> Option<(K, V::Item)> {
+        while let Some((id, key, item)) = self.ready.pop_front() {
+            if self.ids.iter().any(|entry_id| *entry_id == id) {
+                self.mark_unbuffered(id);
+                self.mark_yielded(id);
+                return Some((key, item));
+            }
+        }
+
+        None
+    }
+
+    /// Polls the next value.
+    fn poll_next_entry(&mut self, cx: &mut Context<'_>) -> PollNext<(K, V::Item)>
+    where
+        K: Clone,
+    {
+        self.yielded.clear();
+
+        if let Some(item) = self.pop_ready() {
+            return PollNext::Item(item);
+        }
+
+        if self.entries.is_empty() {
+            return PollNext::Done;
+        }
+
         let start = self::rand::thread_rng_n(self.entries.len() as u32) as usize;
         let mut idx = start;
 
         for _ in 0..self.entries.len() {
+            let id = self.ids[idx];
             let (_, stream) = &mut self.entries[idx];
 
             match Pin::new(stream).poll_next(cx) {
-                Poll::Ready(Some(val)) => return Poll::Ready(Some((idx, val))),
-                Poll::Ready(None) => {
+                PollNext::Item(val) => {
+                    self.pending[idx] = false;
+                    let key = self.entries[idx].0.clone();
+                    self.mark_yielded(id);
+                    return PollNext::Item((key, val));
+                }
+                PollNext::Done => {
                     // Remove the entry
-                    self.entries.swap_remove(idx);
+                    self.remove_entry_at(idx);
+                    if self.entries.is_empty() {
+                        break;
+                    }
 
                     // Check if this was the last entry, if so the cursor needs
                     // to wrap
@@ -541,22 +621,28 @@ where
                         idx = idx.wrapping_add(1) % self.entries.len();
                     }
                 }
-                Poll::Pending => {
-                    idx = idx.wrapping_add(1) % self.entries.len();
+                PollNext::Pending => {
+                    self.pending[idx] = true;
+                    if !self.entries.is_empty() {
+                        idx = idx.wrapping_add(1) % self.entries.len();
+                    }
                 }
             }
         }
 
         // If the map is empty, then the stream is complete.
         if self.entries.is_empty() {
-            Poll::Ready(None)
+            PollNext::Done
         } else {
-            Poll::Pending
+            PollNext::Pending
         }
     }
 }
 
-impl<K, V> Default for StreamMap<K, V> {
+impl<K, V> Default for StreamMap<K, V>
+where
+    V: AsyncIterator,
+{
     fn default() -> Self {
         Self::new()
     }
@@ -565,7 +651,7 @@ impl<K, V> Default for StreamMap<K, V> {
 impl<K, V> StreamMap<K, V>
 where
     K: Clone + Unpin,
-    V: Stream + Unpin,
+    V: AsyncIterator + Unpin,
 {
     /// Receives multiple items on this [`StreamMap`], extending the provided `buffer`.
     ///
@@ -606,11 +692,29 @@ where
         buffer: &mut Vec<(K, V::Item)>,
         limit: usize,
     ) -> Poll<usize> {
-        if limit == 0 || self.entries.is_empty() {
+        if limit == 0 {
             return Poll::Ready(0);
         }
 
+        self.yielded.clear();
+
         let mut added = 0;
+
+        while added < limit {
+            let Some(item) = self.pop_ready() else {
+                break;
+            };
+            buffer.push(item);
+            added += 1;
+        }
+
+        if added == limit {
+            return Poll::Ready(added);
+        }
+
+        if self.entries.is_empty() {
+            return Poll::Ready(added);
+        }
 
         let start = self::rand::thread_rng_n(self.entries.len() as u32) as usize;
         let mut idx = start;
@@ -620,26 +724,34 @@ where
             let mut should_loop = false;
 
             for _ in 0..self.entries.len() {
+                let id = self.ids[idx];
                 let (_, stream) = &mut self.entries[idx];
 
                 match Pin::new(stream).poll_next(cx) {
-                    Poll::Ready(Some(val)) => {
+                    PollNext::Item(val) => {
+                        self.pending[idx] = false;
                         added += 1;
 
                         let key = self.entries[idx].0.clone();
                         buffer.push((key, val));
+                        self.mark_yielded(id);
 
                         should_loop = true;
 
-                        idx = idx.wrapping_add(1) % self.entries.len();
+                        if !self.entries.is_empty() {
+                            idx = idx.wrapping_add(1) % self.entries.len();
+                        }
 
                         if added == limit {
                             break;
                         }
                     }
-                    Poll::Ready(None) => {
+                    PollNext::Done => {
                         // Remove the entry
-                        self.entries.swap_remove(idx);
+                        self.remove_entry_at(idx);
+                        if self.entries.is_empty() {
+                            break;
+                        }
 
                         // Check if this was the last entry, if so the cursor needs
                         // to wrap
@@ -651,8 +763,11 @@ where
                             idx = idx.wrapping_add(1) % self.entries.len();
                         }
                     }
-                    Poll::Pending => {
-                        idx = idx.wrapping_add(1) % self.entries.len();
+                    PollNext::Pending => {
+                        self.pending[idx] = true;
+                        if !self.entries.is_empty() {
+                            idx = idx.wrapping_add(1) % self.entries.len();
+                        }
                     }
                 }
             }
@@ -672,24 +787,77 @@ where
     }
 }
 
-impl<K, V> Stream for StreamMap<K, V>
+impl<K, V> AsyncIterator for StreamMap<K, V>
 where
     K: Clone + Unpin,
-    V: Stream + Unpin,
+    V: AsyncIterator + Unpin,
 {
     type Item = (K, V::Item);
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if let Some((idx, val)) = ready!(self.poll_next_entry(cx)) {
-            let key = self.entries[idx].0.clone();
-            Poll::Ready(Some((key, val)))
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        // `V: Unpin` in this impl, and we only pin-project individual entries
+        // when polling them.
+        unsafe { self.get_unchecked_mut() }.poll_next_entry(cx)
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // `V: Unpin` in this impl, and we only pin-project individual entries
+        // when polling them.
+        let this = unsafe { self.get_unchecked_mut() };
+        let mut any_pending = false;
+        let mut idx = 0;
+
+        while idx < this.entries.len() {
+            let id = this.ids[idx];
+            let yielded = this.yielded.contains(&id);
+            let must_progress = this.buffered[idx] || yielded;
+
+            if must_progress {
+                if Pin::new(&mut this.entries[idx].1)
+                    .poll_progress(cx)
+                    .is_pending()
+                {
+                    any_pending = true;
+                }
+                idx += 1;
+                continue;
+            }
+
+            match Pin::new(&mut this.entries[idx].1).poll_next(cx) {
+                PollNext::Item(item) => {
+                    let key = this.entries[idx].0.clone();
+                    this.pending[idx] = false;
+                    this.buffered[idx] = true;
+                    this.ready.push_back((id, key, item));
+
+                    if Pin::new(&mut this.entries[idx].1)
+                        .poll_progress(cx)
+                        .is_pending()
+                    {
+                        any_pending = true;
+                    }
+                    idx += 1;
+                }
+                PollNext::Pending => {
+                    this.pending[idx] = true;
+                    any_pending = true;
+                    idx += 1;
+                }
+                PollNext::Done => {
+                    this.remove_entry_at(idx);
+                }
+            }
+        }
+
+        if any_pending {
+            Poll::Pending
         } else {
-            Poll::Ready(None)
+            Poll::Ready(())
         }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let mut ret: (usize, Option<usize>) = (0, Some(0));
+        let mut ret: (usize, Option<usize>) = (self.ready.len(), Some(self.ready.len()));
 
         for (_, stream) in &self.entries {
             let hint = stream.size_hint();
@@ -710,6 +878,7 @@ where
 impl<K, V> FromIterator<(K, V)> for StreamMap<K, V>
 where
     K: Hash + Eq,
+    V: AsyncIterator,
 {
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let iterator = iter.into_iter();
@@ -724,12 +893,21 @@ where
     }
 }
 
-impl<K, V> Extend<(K, V)> for StreamMap<K, V> {
+impl<K, V> Extend<(K, V)> for StreamMap<K, V>
+where
+    V: AsyncIterator,
+{
     fn extend<T>(&mut self, iter: T)
     where
         T: IntoIterator<Item = (K, V)>,
     {
-        self.entries.extend(iter);
+        for entry in iter {
+            self.entries.push(entry);
+            self.buffered.push(false);
+            self.pending.push(false);
+            self.ids.push(self.next_id);
+            self.next_id = self.next_id.wrapping_add(1);
+        }
     }
 }
 

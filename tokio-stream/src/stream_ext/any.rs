@@ -1,9 +1,8 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::future::Future;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use pin_project_lite::pin_project;
 
 pin_project! {
@@ -31,7 +30,7 @@ impl<'a, St: ?Sized, F> AnyFuture<'a, St, F> {
 
 impl<St, F> Future for AnyFuture<'_, St, F>
 where
-    St: ?Sized + Stream + Unpin,
+    St: ?Sized + AsyncIterator + Unpin,
     F: FnMut(St::Item) -> bool,
 {
     type Output = bool;
@@ -42,13 +41,14 @@ where
 
         // Take a maximum of 32 items from the stream before yielding.
         for _ in 0..32 {
-            match ready!(stream.as_mut().poll_next(cx)) {
-                Some(v) => {
+            match stream.as_mut().poll_next(cx) {
+                PollNext::Item(v) => {
                     if (me.f)(v) {
                         return Poll::Ready(true);
                     }
                 }
-                None => return Poll::Ready(false),
+                PollNext::Pending => return Poll::Pending,
+                PollNext::Done => return Poll::Ready(false),
             }
         }
 

@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::marker::PhantomData;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -41,10 +40,14 @@ pub const fn pending<T>() -> Pending<T> {
     Pending(PhantomData)
 }
 
-impl<T> Stream for Pending<T> {
+impl<T> AsyncIterator for Pending<T> {
     type Item = T;
 
-    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<T>> {
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> PollNext<T> {
+        PollNext::Pending
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
         Poll::Pending
     }
 

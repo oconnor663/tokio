@@ -1,5 +1,9 @@
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
 use futures::stream::iter;
-use tokio_stream::{self as stream, pending, Stream, StreamExt, StreamMap};
+use tokio_stream::{self as stream, pending, StreamExt, StreamMap};
 use tokio_test::{assert_ok, assert_pending, assert_ready, task};
 
 use std::future::{poll_fn, Future};
@@ -229,11 +233,15 @@ fn size_hint_without_upper() {
 fn size_hint_overflow() {
     struct Monster;
 
-    impl Stream for Monster {
+    impl AsyncIterator for Monster {
         type Item = ();
 
-        fn poll_next(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<Option<()>> {
+        fn poll_next(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> PollNext<()> {
             panic!()
+        }
+
+        fn poll_progress(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<()> {
+            Poll::Ready(())
         }
 
         fn size_hint(&self) -> (usize, Option<usize>) {
@@ -352,11 +360,11 @@ fn one_ready_many_none() {
     }
 }
 
-fn pin_box<T: Stream<Item = U> + 'static, U>(s: T) -> Pin<Box<dyn Stream<Item = U>>> {
+fn pin_box<T: AsyncIterator<Item = U> + 'static, U>(s: T) -> Pin<Box<dyn AsyncIterator<Item = U>>> {
     Box::pin(s)
 }
 
-type UsizeStream = Pin<Box<dyn Stream<Item = usize> + Send>>;
+type UsizeStream = Pin<Box<dyn AsyncIterator<Item = usize> + Send>>;
 
 #[tokio::test]
 async fn poll_next_many_zero() {

@@ -14,16 +14,19 @@
 //! stdin/stdout to a server" to get up and running.
 
 #![warn(rust_2018_idioms)]
+#![feature(async_iterator)]
 
 use tokio::io::{stdin, stdout};
 use tokio::net::UdpSocket;
 use tokio_util::codec::{BytesCodec, FramedRead, FramedWrite};
 
 use bytes::Bytes;
-use futures::{Sink, SinkExt, Stream, StreamExt};
+use core::async_iter::AsyncIterator;
+use futures::{Sink, SinkExt};
 use std::env;
 use std::error::Error;
 use std::net::SocketAddr;
+use tokio_stream::StreamExt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -45,7 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 pub async fn connect(
     addr: &SocketAddr,
-    stdin: impl Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
+    stdin: impl AsyncIterator<Item = Result<Bytes, std::io::Error>> + Unpin,
     stdout: impl Sink<Bytes, Error = std::io::Error> + Unpin,
 ) -> Result<(), Box<dyn Error>> {
     // We'll bind our UDP socket to a local IP/port, but for now we
@@ -68,7 +71,7 @@ pub async fn connect(
 }
 
 async fn send(
-    mut stdin: impl Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
+    mut stdin: impl AsyncIterator<Item = Result<Bytes, std::io::Error>> + Unpin,
     writer: &UdpSocket,
 ) -> Result<(), std::io::Error> {
     while let Some(item) = stdin.next().await {

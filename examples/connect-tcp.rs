@@ -14,16 +14,19 @@
 //! stdin/stdout to a server" to get up and running.
 
 #![warn(rust_2018_idioms)]
+#![feature(async_iterator)]
 
 use tokio::io::{stdin, stdout};
 use tokio::net::TcpStream;
 use tokio_util::codec::{BytesCodec, FramedRead, FramedWrite};
 
 use bytes::Bytes;
-use futures::{future, Sink, SinkExt, Stream, StreamExt};
+use core::async_iter::AsyncIterator;
+use futures::{Sink, SinkExt};
 use std::env;
 use std::error::Error;
 use std::net::SocketAddr;
+use tokio_stream::StreamExt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -45,7 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 pub async fn connect(
     addr: &SocketAddr,
-    mut stdin: impl Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
+    mut stdin: impl AsyncIterator<Item = Result<Bytes, std::io::Error>> + Unpin,
     mut stdout: impl Sink<Bytes, Error = std::io::Error> + Unpin,
 ) -> Result<(), Box<dyn Error>> {
     let mut stream = TcpStream::connect(addr).await?;
@@ -56,10 +59,10 @@ pub async fn connect(
     let mut stream = FramedRead::new(r, BytesCodec::new())
         .filter_map(|i| match i {
             //BytesMut into Bytes
-            Ok(i) => future::ready(Some(i.freeze())),
+            Ok(i) => Some(i.freeze()),
             Err(e) => {
                 eprintln!("failed to read from socket; error={e}");
-                future::ready(None)
+                None
             }
         })
         .map(Ok);

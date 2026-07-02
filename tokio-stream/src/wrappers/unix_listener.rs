@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -45,18 +45,22 @@ impl UnixListenerStream {
     }
 }
 
-impl Stream for UnixListenerStream {
+impl AsyncIterator for UnixListenerStream {
     type Item = io::Result<UnixStream>;
 
     fn poll_next(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<io::Result<UnixStream>>> {
+    ) -> PollNext<io::Result<UnixStream>> {
         match self.inner.poll_accept(cx) {
-            Poll::Ready(Ok((stream, _))) => Poll::Ready(Some(Ok(stream))),
-            Poll::Ready(Err(err)) => Poll::Ready(Some(Err(err))),
-            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok((stream, _))) => PollNext::Item(Ok(stream)),
+            Poll::Ready(Err(err)) => PollNext::Item(Err(err)),
+            Poll::Pending => PollNext::Pending,
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

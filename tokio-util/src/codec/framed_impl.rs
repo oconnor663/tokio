@@ -1,7 +1,7 @@
 use crate::codec::decoder::Decoder;
 use crate::codec::encoder::Encoder;
 
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use bytes::BytesMut;
@@ -114,7 +114,7 @@ impl BorrowMut<WriteFrame> for RWFrames {
         &mut self.write
     }
 }
-impl<T, U, R> Stream for FramedImpl<T, U, R>
+impl<T, U, R> AsyncIterator for FramedImpl<T, U, R>
 where
     T: AsyncRead,
     U: Decoder,
@@ -122,7 +122,7 @@ where
 {
     type Item = Result<U::Item, U::Error>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         use crate::util::poll_read_buf;
 
         let mut pinned = self.project();
@@ -166,7 +166,7 @@ where
                 trace!("Returning None and setting paused");
                 state.is_readable = false;
                 state.has_errored = false;
-                return Poll::Ready(None);
+                return PollNext::Done;
             }
 
             // Repeatedly call `decode` or `decode_eof` while the buffer is "readable",
@@ -184,29 +184,40 @@ where
                 // pausing or framing
                 if state.eof {
                     // pausing
-                    let frame = pinned.codec.decode_eof(&mut state.buffer).map_err(|err| {
-                        trace!("Got an error, going to errored state");
-                        state.has_errored = true;
-                        err
-                    })?;
+                    let frame = match pinned.codec.decode_eof(&mut state.buffer) {
+                        Ok(frame) => frame,
+                        Err(err) => {
+                            trace!("Got an error, going to errored state");
+                            state.has_errored = true;
+                            return PollNext::Item(Err(err));
+                        }
+                    };
                     if frame.is_none() {
                         state.is_readable = false; // prepare pausing -> paused
                     }
                     // implicit pausing -> pausing or pausing -> paused
-                    return Poll::Ready(frame.map(Ok));
+                    return match frame {
+                        Some(frame) => PollNext::Item(Ok(frame)),
+                        None => PollNext::Done,
+                    };
                 }
 
                 // framing
                 trace!("attempting to decode a frame");
 
-                if let Some(frame) = pinned.codec.decode(&mut state.buffer).map_err(|op| {
-                    trace!("Got an error, going to errored state");
-                    state.has_errored = true;
-                    op
-                })? {
+                let frame = match pinned.codec.decode(&mut state.buffer) {
+                    Ok(frame) => frame,
+                    Err(err) => {
+                        trace!("Got an error, going to errored state");
+                        state.has_errored = true;
+                        return PollNext::Item(Err(err));
+                    }
+                };
+
+                if let Some(frame) = frame {
                     trace!("frame decoded from buffer");
                     // implicit framing -> framing
-                    return Poll::Ready(Some(Ok(frame)));
+                    return PollNext::Item(Ok(frame));
                 }
 
                 // framing -> reading
@@ -218,16 +229,15 @@ where
             // that we don't get a spurious 0 that looks like EOF.
             state.buffer.reserve(1);
             #[allow(clippy::blocks_in_conditions)]
-            let bytect = match poll_read_buf(pinned.inner.as_mut(), cx, &mut state.buffer).map_err(
-                |err| {
+            let bytect = match poll_read_buf(pinned.inner.as_mut(), cx, &mut state.buffer) {
+                Poll::Ready(Ok(ct)) => ct,
+                Poll::Ready(Err(err)) => {
                     trace!("Got an error, going to errored state");
                     state.has_errored = true;
-                    err
-                },
-            )? {
-                Poll::Ready(ct) => ct,
+                    return PollNext::Item(Err(err.into()));
+                }
                 // implicit reading -> reading or implicit paused -> paused
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => return PollNext::Pending,
             };
             if bytect == 0 {
                 if state.eof {
@@ -235,7 +245,7 @@ where
                     // we're also not readable. This implies that we've already finished
                     // our `decode_eof` handling, so we can simply return `None`.
                     // implicit paused -> paused
-                    return Poll::Ready(None);
+                    return PollNext::Done;
                 }
                 // prepare reading -> paused
                 state.eof = true;
@@ -247,6 +257,10 @@ where
             // paused -> framing or reading -> framing or reading -> pausing
             state.is_readable = true;
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

@@ -1,4 +1,10 @@
-use tokio_stream::{self as stream, Stream, StreamExt};
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
+use std::task::Poll;
+
+use tokio_stream::{self as stream, StreamExt};
 use tokio_test::{assert_pending, assert_ready, task};
 
 mod support {
@@ -42,8 +48,8 @@ async fn basic_usage() {
 
 fn visibility_test<I, S1, S2>(s1: S1, s2: S2) -> Chain<S1, S2>
 where
-    S1: Stream<Item = I>,
-    S2: Stream<Item = I>,
+    S1: AsyncIterator<Item = I>,
+    S2: AsyncIterator<Item = I>,
 {
     s1.chain(s2)
 }
@@ -72,7 +78,7 @@ async fn pending_first() {
 
     drop(tx1);
 
-    assert_eq!(stream.size_hint(), (0, None));
+    assert_eq!(stream.size_hint(), (1, None));
 
     assert!(stream.is_woken());
     assert_eq!(Some(2), assert_ready!(stream.poll_next()));
@@ -81,7 +87,7 @@ async fn pending_first() {
 
     drop(tx2);
 
-    assert_eq!(stream.size_hint(), (0, None));
+    assert_eq!(stream.size_hint(), (0, Some(0)));
     assert_eq!(None, assert_ready!(stream.poll_next()));
 }
 
@@ -89,13 +95,21 @@ async fn pending_first() {
 fn size_overflow() {
     struct Monster;
 
-    impl tokio_stream::Stream for Monster {
+    impl AsyncIterator for Monster {
         type Item = ();
+
         fn poll_next(
             self: std::pin::Pin<&mut Self>,
             _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<()>> {
+        ) -> PollNext<()> {
             panic!()
+        }
+
+        fn poll_progress(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> Poll<()> {
+            Poll::Ready(())
         }
 
         fn size_hint(&self) -> (usize, Option<usize>) {

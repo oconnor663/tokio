@@ -1,4 +1,7 @@
 #![warn(rust_2018_idioms)]
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_test::task;
@@ -8,7 +11,7 @@ use tokio_test::{
 use tokio_util::codec::*;
 
 use bytes::{BufMut, Bytes, BytesMut};
-use futures::{pin_mut, Sink, Stream};
+use futures::{pin_mut, Sink};
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
@@ -38,10 +41,10 @@ macro_rules! assert_next_eq {
 macro_rules! assert_next_pending {
     ($io:ident) => {{
         task::spawn(()).enter(|cx, _| match $io.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(v))) => panic!("value = {:?}", v),
-            Poll::Ready(Some(Err(e))) => panic!("error = {:?}", e),
-            Poll::Ready(None) => panic!("done"),
-            Poll::Pending => {}
+            PollNext::Item(Ok(v)) => panic!("value = {:?}", v),
+            PollNext::Item(Err(e)) => panic!("error = {:?}", e),
+            PollNext::Done => panic!("done"),
+            PollNext::Pending => {}
         });
     }};
 }
@@ -49,10 +52,10 @@ macro_rules! assert_next_pending {
 macro_rules! assert_next_err {
     ($io:ident) => {{
         task::spawn(()).enter(|cx, _| match $io.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(v))) => panic!("value = {:?}", v),
-            Poll::Ready(Some(Err(_))) => {}
-            Poll::Ready(None) => panic!("done"),
-            Poll::Pending => panic!("pending"),
+            PollNext::Item(Ok(v)) => panic!("value = {:?}", v),
+            PollNext::Item(Err(_)) => {}
+            PollNext::Done => panic!("done"),
+            PollNext::Pending => panic!("pending"),
         });
     }};
 }

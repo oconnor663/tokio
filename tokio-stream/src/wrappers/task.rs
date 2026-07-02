@@ -1,4 +1,5 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::task::{JoinError, JoinSet};
@@ -29,12 +30,18 @@ use tokio::task::{JoinError, JoinSet};
 #[derive(Debug)]
 pub struct JoinSetStream<T> {
     inner: JoinSet<T>,
+    ready: VecDeque<Result<T, JoinError>>,
 }
+
+impl<T> Unpin for JoinSetStream<T> {}
 
 impl<T> JoinSetStream<T> {
     /// Create a new `JoinSetStream`.
     pub fn new(join_set: JoinSet<T>) -> Self {
-        Self { inner: join_set }
+        Self {
+            inner: join_set,
+            ready: VecDeque::new(),
+        }
     }
 
     /// Get back the inner `JoinSet`.
@@ -43,11 +50,31 @@ impl<T> JoinSetStream<T> {
     }
 }
 
-impl<T: 'static> Stream for JoinSetStream<T> {
+impl<T: 'static> AsyncIterator for JoinSetStream<T> {
     type Item = Result<T, JoinError>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.poll_join_next(cx)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        let this = self.get_mut();
+        if let Some(item) = this.ready.pop_front() {
+            return PollNext::Item(item);
+        }
+
+        match this.inner.poll_join_next(cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        loop {
+            match this.inner.poll_join_next(cx) {
+                Poll::Ready(Some(item)) => this.ready.push_back(item),
+                Poll::Ready(None) => return Poll::Ready(()),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
     }
 
     /// Returns the bounds of the stream based on the underlying `JoinSet`.
@@ -55,6 +82,7 @@ impl<T: 'static> Stream for JoinSetStream<T> {
     /// It returns `(set.len(), Some(set.len()))`.
     fn size_hint(&self) -> (usize, Option<usize>) {
         let size = self.inner.len();
+        let size = size.saturating_add(self.ready.len());
         (size, Some(size))
     }
 }

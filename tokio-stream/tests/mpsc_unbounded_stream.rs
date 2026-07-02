@@ -1,6 +1,10 @@
-use futures::{Stream, StreamExt};
+#![feature(async_iterator)]
+
+use core::async_iter::AsyncIterator;
+
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::UnboundedReceiverStream;
+use tokio_stream::StreamExt;
 
 #[tokio::test]
 async fn size_hint_stream_open() {

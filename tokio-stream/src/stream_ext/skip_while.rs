@@ -1,8 +1,7 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::fmt;
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use futures_core::FusedStream;
 use pin_project_lite::pin_project;
 
@@ -36,30 +35,35 @@ impl<St, F> SkipWhile<St, F> {
     }
 }
 
-impl<St, F> Stream for SkipWhile<St, F>
+impl<St, F> AsyncIterator for SkipWhile<St, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(&St::Item) -> bool,
 {
     type Item = St::Item;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         let mut this = self.project();
         if let Some(predicate) = this.predicate {
             loop {
-                match ready!(this.stream.as_mut().poll_next(cx)) {
-                    Some(item) => {
+                match this.stream.as_mut().poll_next(cx) {
+                    PollNext::Item(item) => {
                         if !(predicate)(&item) {
                             *this.predicate = None;
-                            return Poll::Ready(Some(item));
+                            return PollNext::Item(item);
                         }
                     }
-                    None => return Poll::Ready(None),
+                    PollNext::Pending => return PollNext::Pending,
+                    PollNext::Done => return PollNext::Done,
                 }
             }
         } else {
             this.stream.poll_next(cx)
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().stream.poll_progress(cx)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

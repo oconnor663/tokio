@@ -1,9 +1,8 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use futures_core::FusedStream;
 use pin_project_lite::pin_project;
 use std::pin::Pin;
-use std::task::{ready, Context, Poll};
+use std::task::{Context, Poll};
 
 pin_project! {
     /// Stream returned by [`fuse()`][super::StreamExt::fuse].
@@ -16,7 +15,7 @@ pin_project! {
 
 impl<T> Fuse<T>
 where
-    T: Stream,
+    T: AsyncIterator,
 {
     pub(crate) fn new(stream: T) -> Fuse<T> {
         Fuse {
@@ -25,24 +24,34 @@ where
     }
 }
 
-impl<T> Stream for Fuse<T>
+impl<T> AsyncIterator for Fuse<T>
 where
-    T: Stream,
+    T: AsyncIterator,
 {
     type Item = T::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<T::Item> {
         let res = match Option::as_pin_mut(self.as_mut().project().stream) {
-            Some(stream) => ready!(stream.poll_next(cx)),
-            None => return Poll::Ready(None),
+            Some(stream) => stream.poll_next(cx),
+            None => return PollNext::Done,
         };
 
-        if res.is_none() {
-            // Do not poll the stream anymore
-            self.as_mut().project().stream.set(None);
+        match res {
+            PollNext::Item(item) => PollNext::Item(item),
+            PollNext::Pending => PollNext::Pending,
+            PollNext::Done => {
+                // Do not poll the stream anymore
+                self.as_mut().project().stream.set(None);
+                PollNext::Done
+            }
         }
+    }
 
-        Poll::Ready(res)
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        match Option::as_pin_mut(self.project().stream) {
+            Some(stream) => stream.poll_progress(cx),
+            None => Poll::Ready(()),
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -55,7 +64,7 @@ where
 
 impl<T> FusedStream for Fuse<T>
 where
-    T: Stream,
+    T: AsyncIterator,
 {
     fn is_terminated(&self) -> bool {
         self.stream.is_none()

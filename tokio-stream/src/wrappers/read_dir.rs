@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::io;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -44,11 +44,20 @@ impl ReadDirStream {
     }
 }
 
-impl Stream for ReadDirStream {
+impl AsyncIterator for ReadDirStream {
     type Item = io::Result<DirEntry>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.poll_next_entry(cx).map(Result::transpose)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        match self.inner.poll_next_entry(cx) {
+            Poll::Ready(Ok(Some(item))) => PollNext::Item(Ok(item)),
+            Poll::Ready(Ok(None)) => PollNext::Done,
+            Poll::Ready(Err(err)) => PollNext::Item(Err(err)),
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

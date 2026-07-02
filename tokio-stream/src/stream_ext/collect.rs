@@ -1,10 +1,9 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::future::Future;
 use core::marker::{PhantomData, PhantomPinned};
 use core::mem;
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use pin_project_lite::pin_project;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
 use std::hash::Hash;
@@ -40,7 +39,7 @@ pub trait FromStream<T>: sealed::FromStreamPriv<T> {}
 
 impl<T, U> Collect<T, U, U::InternalCollection>
 where
-    T: Stream,
+    T: AsyncIterator,
     U: FromStream<T::Item>,
 {
     pub(super) fn new(stream: T) -> Collect<T, U, U::InternalCollection> {
@@ -58,7 +57,7 @@ where
 
 impl<T, U> Future for Collect<T, U, U::InternalCollection>
 where
-    T: Stream,
+    T: AsyncIterator,
     U: FromStream<T::Item>,
 {
     type Output = U;
@@ -69,9 +68,10 @@ where
         loop {
             let me = self.as_mut().project();
 
-            let item = match ready!(me.stream.poll_next(cx)) {
-                Some(item) => item,
-                None => {
+            let item = match me.stream.poll_next(cx) {
+                PollNext::Item(item) => item,
+                PollNext::Pending => return Poll::Pending,
+                PollNext::Done => {
                     return Ready(U::finalize(sealed::Internal, me.collection));
                 }
             };

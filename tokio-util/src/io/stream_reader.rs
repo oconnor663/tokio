@@ -1,5 +1,5 @@
 use bytes::Buf;
-use futures_core::stream::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use futures_sink::Sink;
 use std::io;
 use std::pin::Pin;
@@ -162,7 +162,7 @@ pub struct StreamReader<S, B> {
 
 impl<S, B, E> StreamReader<S, B>
 where
-    S: Stream<Item = Result<B, E>>,
+    S: AsyncIterator<Item = Result<B, E>>,
     B: Buf,
     E: Into<std::io::Error>,
 {
@@ -239,7 +239,7 @@ impl<S, B> StreamReader<S, B> {
 
 impl<S, B, E> AsyncRead for StreamReader<S, B>
 where
-    S: Stream<Item = Result<B, E>>,
+    S: AsyncIterator<Item = Result<B, E>>,
     B: Buf,
     E: Into<std::io::Error>,
 {
@@ -267,7 +267,7 @@ where
 
 impl<S, B, E> AsyncBufRead for StreamReader<S, B>
 where
-    S: Stream<Item = Result<B, E>>,
+    S: AsyncIterator<Item = Result<B, E>>,
     B: Buf,
     E: Into<std::io::Error>,
 {
@@ -279,13 +279,13 @@ where
                 return Poll::Ready(Ok(buf));
             } else {
                 match self.as_mut().project().inner.poll_next(cx) {
-                    Poll::Ready(Some(Ok(chunk))) => {
+                    PollNext::Item(Ok(chunk)) => {
                         // Go around the loop in case the chunk is empty.
                         *self.as_mut().project().chunk = Some(chunk);
                     }
-                    Poll::Ready(Some(Err(err))) => return Poll::Ready(Err(err.into())),
-                    Poll::Ready(None) => return Poll::Ready(Ok(&[])),
-                    Poll::Pending => return Poll::Pending,
+                    PollNext::Item(Err(err)) => return Poll::Ready(Err(err.into())),
+                    PollNext::Done => return Poll::Ready(Ok(&[])),
+                    PollNext::Pending => return Poll::Pending,
                 }
             }
         }

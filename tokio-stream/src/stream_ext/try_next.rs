@@ -1,6 +1,6 @@
 use crate::stream_ext::Next;
-use crate::Stream;
 
+use core::async_iter::AsyncIterator;
 use core::future::Future;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
@@ -35,7 +35,7 @@ impl<'a, St: ?Sized> TryNext<'a, St> {
     }
 }
 
-impl<T, E, St: ?Sized + Stream<Item = Result<T, E>> + Unpin> Future for TryNext<'_, St> {
+impl<T, E, St: ?Sized + AsyncIterator<Item = Result<T, E>> + Unpin> Future for TryNext<'_, St> {
     type Output = Result<Option<T>, E>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

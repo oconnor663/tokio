@@ -1,5 +1,6 @@
 #![warn(rust_2018_idioms)]
 #![cfg(feature = "full")]
+#![feature(async_iterator)]
 
 use tokio::runtime::{self, Runtime};
 use tokio::sync::oneshot;
@@ -46,6 +47,7 @@ fn spawned_task_does_not_progress_without_block_on() {
 
 #[test]
 fn no_extra_poll() {
+    use core::async_iter::{AsyncIterator, PollNext};
     use pin_project_lite::pin_project;
     use std::pin::Pin;
     use std::sync::{
@@ -53,7 +55,7 @@ fn no_extra_poll() {
         Arc,
     };
     use std::task::{Context, Poll};
-    use tokio_stream::{Stream, StreamExt};
+    use tokio_stream::StreamExt;
 
     pin_project! {
         struct TrackPolls<S> {
@@ -63,15 +65,20 @@ fn no_extra_poll() {
         }
     }
 
-    impl<S> Stream for TrackPolls<S>
+    impl<S> AsyncIterator for TrackPolls<S>
     where
-        S: Stream,
+        S: AsyncIterator,
     {
         type Item = S::Item;
-        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
             let this = self.project();
             this.npolls.fetch_add(1, SeqCst);
             this.s.poll_next(cx)
+        }
+
+        fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let this = self.project();
+            this.s.poll_progress(cx)
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use pin_project_lite::pin_project;
 use std::io;
 use std::pin::Pin;
@@ -53,14 +53,20 @@ impl<R> SplitStream<R> {
     }
 }
 
-impl<R: AsyncBufRead> Stream for SplitStream<R> {
+impl<R: AsyncBufRead> AsyncIterator for SplitStream<R> {
     type Item = io::Result<Vec<u8>>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.project()
-            .inner
-            .poll_next_segment(cx)
-            .map(Result::transpose)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        match self.project().inner.poll_next_segment(cx) {
+            Poll::Ready(Ok(Some(item))) => PollNext::Item(Ok(item)),
+            Poll::Ready(Ok(None)) => PollNext::Done,
+            Poll::Ready(Err(err)) => PollNext::Item(Err(err)),
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

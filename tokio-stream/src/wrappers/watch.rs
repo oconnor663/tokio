@@ -1,7 +1,8 @@
+use core::async_iter::{AsyncIterator, PollNext};
+use std::collections::VecDeque;
 use std::pin::Pin;
 use tokio::sync::watch::Receiver;
 
-use futures_core::Stream;
 use tokio_util::sync::ReusableBoxFuture;
 
 use std::fmt;
@@ -73,6 +74,8 @@ use tokio::sync::watch::error::RecvError;
 #[cfg_attr(docsrs, doc(cfg(feature = "sync")))]
 pub struct WatchStream<T> {
     inner: ReusableBoxFuture<'static, (Result<(), RecvError>, Receiver<T>)>,
+    ready: VecDeque<T>,
+    done: bool,
 }
 
 async fn make_future<T: Clone + Send + Sync>(
@@ -87,6 +90,8 @@ impl<T: 'static + Clone + Send + Sync> WatchStream<T> {
     pub fn new(rx: Receiver<T>) -> Self {
         Self {
             inner: ReusableBoxFuture::new(async move { (Ok(()), rx) }),
+            ready: VecDeque::new(),
+            done: false,
         }
     }
 
@@ -94,24 +99,60 @@ impl<T: 'static + Clone + Send + Sync> WatchStream<T> {
     pub fn from_changes(rx: Receiver<T>) -> Self {
         Self {
             inner: ReusableBoxFuture::new(make_future(rx)),
+            ready: VecDeque::new(),
+            done: false,
         }
     }
 }
 
-impl<T: Clone + 'static + Send + Sync> Stream for WatchStream<T> {
+impl<T: Clone + 'static + Send + Sync> AsyncIterator for WatchStream<T> {
     type Item = T;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let (result, mut rx) = ready!(self.inner.poll(cx));
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        let this = self.get_mut();
+        if let Some(item) = this.ready.pop_front() {
+            return PollNext::Item(item);
+        }
+
+        if this.done {
+            return PollNext::Done;
+        }
+
+        let (result, mut rx) = match this.inner.poll(cx) {
+            Poll::Ready(value) => value,
+            Poll::Pending => return PollNext::Pending,
+        };
         match result {
             Ok(_) => {
                 let received = (*rx.borrow_and_update()).clone();
-                self.inner.set(make_future(rx));
-                Poll::Ready(Some(received))
+                this.inner.set(make_future(rx));
+                PollNext::Item(received)
             }
             Err(_) => {
-                self.inner.set(make_future(rx));
-                Poll::Ready(None)
+                this.done = true;
+                PollNext::Done
+            }
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(());
+        }
+
+        loop {
+            let (result, mut rx) = ready!(this.inner.poll(cx));
+            match result {
+                Ok(_) => {
+                    let received = (*rx.borrow_and_update()).clone();
+                    this.ready.push_back(received);
+                    this.inner.set(make_future(rx));
+                }
+                Err(_) => {
+                    this.done = true;
+                    return Poll::Ready(());
+                }
             }
         }
     }

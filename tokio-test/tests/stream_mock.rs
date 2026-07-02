@@ -1,5 +1,5 @@
-use futures_util::StreamExt;
 use std::time::Duration;
+use tokio_stream::StreamExt;
 use tokio_test::stream_mock::StreamMockBuilder;
 
 #[tokio::test]

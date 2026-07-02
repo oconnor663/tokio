@@ -113,31 +113,33 @@
 //!
 //! ```no_run
 //! use tokio::io::AsyncReadExt;
-//! # // This uses async_stream to create an example that compiles.
-//! # fn foo() -> impl futures_core::Stream<Item = std::io::Result<bytes::BytesMut>> { async_stream::try_stream! {
+//! # async fn foo() -> std::io::Result<Vec<bytes::BytesMut>> {
 //! # use tokio_util::codec::Decoder;
 //! # let mut decoder = tokio_util::codec::BytesCodec::new();
 //! # let io_resource = &mut &[0u8, 1, 2, 3][..];
 //!
 //! let mut buf = bytes::BytesMut::new();
+//! let mut frames = Vec::new();
 //! loop {
 //!     // The read_buf call will append to buf rather than overwrite existing data.
 //!     let len = io_resource.read_buf(&mut buf).await?;
 //!
 //!     if len == 0 {
 //!         while let Some(frame) = decoder.decode_eof(&mut buf)? {
-//!             yield frame;
+//!             frames.push(frame);
 //!         }
 //!         break;
 //!     }
 //!
 //!     while let Some(frame) = decoder.decode(&mut buf)? {
-//!         yield frame;
+//!         frames.push(frame);
 //!     }
 //! }
-//! # }}
+//! # Ok(frames)
+//! # }
 //! ```
-//! The example above uses `yield` whenever the `Stream` produces an item.
+//! The example above appends each decoded frame to `frames`; an async iterator
+//! would produce an item at the same points.
 //!
 //! ## Example decoder
 //!

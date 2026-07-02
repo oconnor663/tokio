@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use tokio::time::{self, Duration, Instant, Sleep};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
@@ -212,7 +212,11 @@ impl Inner {
     }
 
     fn poll_action(&mut self, cx: &mut task::Context<'_>) -> Poll<Option<Action>> {
-        Pin::new(&mut self.rx).poll_next(cx)
+        match Pin::new(&mut self.rx).poll_next(cx) {
+            PollNext::Item(action) => Poll::Ready(Some(action)),
+            PollNext::Pending => Poll::Pending,
+            PollNext::Done => Poll::Ready(None),
+        }
     }
 
     fn read(&mut self, dst: &mut ReadBuf<'_>) -> io::Result<()> {

@@ -8,6 +8,7 @@ use crate::time::wheel::{self, Wheel};
 
 use tokio::time::{sleep_until, Duration, Instant, Sleep};
 
+use core::async_iter::{AsyncIterator, PollNext};
 use core::ops::{Index, IndexMut};
 use slab::Slab;
 use std::cmp;
@@ -1193,13 +1194,21 @@ impl<T> Default for DelayQueue<T> {
     }
 }
 
-impl<T> futures_core::Stream for DelayQueue<T> {
+impl<T> AsyncIterator for DelayQueue<T> {
     // DelayQueue seems much more specific, where a user may care that it
     // has reached capacity, so return those errors instead of panicking.
     type Item = Expired<T>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Self::Item>> {
-        DelayQueue::poll_expired(self.get_mut(), cx)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> PollNext<Self::Item> {
+        match DelayQueue::poll_expired(self.get_mut(), cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut task::Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

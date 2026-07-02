@@ -1,5 +1,6 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use futures_core::stream::FusedStream;
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::time::{Instant, Interval};
@@ -32,12 +33,16 @@ use tokio::time::{Instant, Interval};
 #[cfg_attr(docsrs, doc(cfg(feature = "time")))]
 pub struct IntervalStream {
     inner: Interval,
+    ready: VecDeque<Instant>,
 }
 
 impl IntervalStream {
     /// Create a new `IntervalStream`.
     pub fn new(interval: Interval) -> Self {
-        Self { inner: interval }
+        Self {
+            inner: interval,
+            ready: VecDeque::new(),
+        }
     }
 
     /// Get back the inner `Interval`.
@@ -46,11 +51,27 @@ impl IntervalStream {
     }
 }
 
-impl Stream for IntervalStream {
+impl AsyncIterator for IntervalStream {
     type Item = Instant;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Instant>> {
-        self.inner.poll_tick(cx).map(Some)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Instant> {
+        if let Some(instant) = self.ready.pop_front() {
+            return PollNext::Item(instant);
+        }
+
+        match self.inner.poll_tick(cx) {
+            Poll::Ready(instant) => PollNext::Item(instant),
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        loop {
+            match self.inner.poll_tick(cx) {
+                Poll::Ready(instant) => self.ready.push_back(instant),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

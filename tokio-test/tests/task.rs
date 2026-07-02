@@ -1,17 +1,24 @@
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
 use std::future::{pending, Future};
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio_stream::Stream;
 use tokio_test::task;
 
-/// A [`Stream`] that has a stub size hint.
+/// An [`AsyncIterator`] that has a stub size hint.
 struct SizedStream;
 
-impl Stream for SizedStream {
+impl AsyncIterator for SizedStream {
     type Item = ();
 
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Pending
+    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        PollNext::Pending
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

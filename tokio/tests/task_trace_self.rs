@@ -254,11 +254,11 @@ async fn trace_with_callback_and_backtrace() {
     // These symbols should appear in the trace in this exact order (substring match).
     // trace_leaf itself should NOT appear — it's the boundary frame.
     let expected_in_order = [
-        "tokio::task::yield_now::yield_now",
-        "core::future::poll_fn::PollFn",
-        "tokio::task::yield_now::yield_now",
-        "task_trace_self::inner_yield_point",
-        "task_trace_self::trace_with_callback_and_backtrace",
+        "::task::yield_now::yield_now",
+        "::future::poll_fn::PollFn",
+        "::task::yield_now::yield_now",
+        "::inner_yield_point",
+        "::trace_with_callback_and_backtrace",
     ];
     let trace = &captured[0];
 

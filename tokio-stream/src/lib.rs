@@ -3,6 +3,7 @@
     clippy::large_enum_variant,
     clippy::needless_doctest_main
 )]
+#![feature(async_iterator)]
 #![warn(
     missing_debug_implementations,
     missing_docs,
@@ -112,6 +113,3 @@ pub use stream_map::StreamMap;
 
 mod stream_close;
 pub use stream_close::StreamNotifyClose;
-
-#[doc(no_inline)]
-pub use futures_core::Stream;

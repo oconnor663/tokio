@@ -1,4 +1,8 @@
-use tokio_stream::{self as stream, Stream, StreamExt};
+#![feature(async_iterator)]
+
+use core::async_iter::AsyncIterator;
+
+use tokio_stream::{self as stream, StreamExt};
 use tokio_test::{assert_pending, task};
 
 #[tokio::test]

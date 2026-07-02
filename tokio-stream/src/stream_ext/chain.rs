@@ -1,8 +1,8 @@
 use crate::stream_ext::Fuse;
-use crate::Stream;
 
+use core::async_iter::{AsyncIterator, PollNext};
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use futures_core::FusedStream;
 use pin_project_lite::pin_project;
 
@@ -19,30 +19,46 @@ pin_project! {
 impl<T, U> Chain<T, U> {
     pub(super) fn new(a: T, b: U) -> Chain<T, U>
     where
-        T: Stream,
-        U: Stream,
+        T: AsyncIterator,
+        U: AsyncIterator,
     {
         Chain { a: Fuse::new(a), b }
     }
 }
 
-impl<T, U> Stream for Chain<T, U>
+impl<T, U> AsyncIterator for Chain<T, U>
 where
-    T: Stream,
-    U: Stream<Item = T::Item>,
+    T: AsyncIterator,
+    U: AsyncIterator<Item = T::Item>,
 {
     type Item = T::Item;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T::Item>> {
-        use Poll::Ready;
-
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<T::Item> {
         let me = self.project();
 
-        if let Some(v) = ready!(me.a.poll_next(cx)) {
-            return Ready(Some(v));
+        match me.a.poll_next(cx) {
+            PollNext::Item(v) => PollNext::Item(v),
+            PollNext::Pending => {
+                let _ = me.b.poll_progress(cx);
+                PollNext::Pending
+            }
+            PollNext::Done => me.b.poll_next(cx),
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me = self.project();
+        if me.a.is_terminated() {
+            return me.b.poll_progress(cx);
         }
 
-        me.b.poll_next(cx)
+        let a = me.a.poll_progress(cx);
+        let b = me.b.poll_progress(cx);
+        if a.is_pending() || b.is_pending() {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -52,7 +68,7 @@ where
 
 impl<T, U> FusedStream for Chain<T, U>
 where
-    T: Stream,
+    T: AsyncIterator,
     U: FusedStream<Item = T::Item>,
 {
     fn is_terminated(&self) -> bool {
