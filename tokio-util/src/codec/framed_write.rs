@@ -1,7 +1,7 @@
 use crate::codec::encoder::Encoder;
 use crate::codec::framed_impl::{FramedImpl, WriteFrame};
 
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use tokio::io::AsyncWrite;
 
 use bytes::BytesMut;
@@ -197,14 +197,18 @@ where
 }
 
 // This impl just defers to the underlying T: Stream
-impl<T, D> Stream for FramedWrite<T, D>
+impl<T, D> AsyncIterator for FramedWrite<T, D>
 where
-    T: Stream,
+    T: AsyncIterator,
 {
     type Item = T::Item;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         self.project().inner.project().inner.poll_next(cx)
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().inner.project().inner.poll_progress(cx)
     }
 }
 

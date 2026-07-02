@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
@@ -42,23 +41,29 @@ where
     }
 }
 
-impl<I> Stream for Iter<I>
+impl<I> AsyncIterator for Iter<I>
 where
     I: Iterator,
 {
     type Item = I::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<I::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<I::Item> {
         #[cfg(feature = "rt")]
         {
             use tokio::task::coop;
 
-            let coop = std::task::ready!(coop::poll_proceed(cx));
+            let coop = match coop::poll_proceed(cx) {
+                Poll::Ready(coop) => coop,
+                Poll::Pending => return PollNext::Pending,
+            };
             let item = self.iter.next();
 
             coop.made_progress();
 
-            Poll::Ready(item)
+            match item {
+                Some(item) => PollNext::Item(item),
+                None => PollNext::Done,
+            }
         }
 
         #[cfg(not(feature = "rt"))]
@@ -68,15 +73,22 @@ where
 
                 cx.waker().wake_by_ref();
 
-                Poll::Pending
+                PollNext::Pending
             } else {
                 let item = self.iter.next();
 
                 self.yield_amt += 1;
 
-                Poll::Ready(item)
+                match item {
+                    Some(item) => PollNext::Item(item),
+                    None => PollNext::Done,
+                }
             }
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

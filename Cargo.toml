@@ -21,6 +21,16 @@ tokio-macros = { path = "tokio-macros" }
 tokio-stream = { path = "tokio-stream" }
 tokio-test = { path = "tokio-test" }
 tokio-util = { path = "tokio-util" }
+futures = { path = "../futures-rs/futures" }
+futures-channel = { path = "../futures-rs/futures-channel" }
+futures-core = { path = "../futures-rs/futures-core" }
+futures-executor = { path = "../futures-rs/futures-executor" }
+futures-io = { path = "../futures-rs/futures-io" }
+futures-macro = { path = "../futures-rs/futures-macro" }
+futures-sink = { path = "../futures-rs/futures-sink" }
+futures-task = { path = "../futures-rs/futures-task" }
+futures-test = { path = "../futures-rs/futures-test" }
+futures-util = { path = "../futures-rs/futures-util" }
 
 [workspace.metadata.spellcheck]
 config = "spellcheck.toml"

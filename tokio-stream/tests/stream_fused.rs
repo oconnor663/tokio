@@ -1,3 +1,5 @@
+#![feature(async_iterator)]
+
 use futures_core::FusedStream;
 use tokio_stream::StreamExt;
 

@@ -16,8 +16,11 @@
 //! Consider a future like this one:
 //!
 //! ```
-//! # use tokio_stream::{Stream, StreamExt};
-//! async fn drop_all<I: Stream + Unpin>(mut input: I) {
+//! #![feature(async_iterator)]
+//! #![allow(deprecated)]
+//! # use core::async_iter::AsyncIterator;
+//! # use tokio_stream::StreamExt;
+//! async fn drop_all<I: AsyncIterator + Unpin>(mut input: I) {
 //!     while let Some(_) = input.next().await {}
 //! }
 //! ```
@@ -306,29 +309,30 @@ cfg_coop! {
     ///
     /// # Examples
     ///
-    /// This example wraps the `futures::channel::mpsc::UnboundedReceiver` to
-    /// cooperate with the Tokio scheduler. Each time a value is received, task budget
-    /// is consumed. If no budget is available, the task yields to the scheduler.
+    /// This example shows how a type can consume task budget each time a value
+    /// is received. If no budget is available, the task yields to the scheduler.
     ///
     /// ```
     /// use std::pin::Pin;
-    /// use std::task::{ready, Context, Poll};
+    /// use std::task::{Context, Poll};
     /// use tokio::task::coop;
-    /// use futures::stream::{Stream, StreamExt};
-    /// use futures::channel::mpsc::UnboundedReceiver;
+    /// use tokio::sync::mpsc::UnboundedReceiver;
     ///
     /// struct CoopUnboundedReceiver<T> {
     ///    receiver: UnboundedReceiver<T>,
     /// }
     ///
-    /// impl<T> Stream for CoopUnboundedReceiver<T> {
-    ///     type Item = T;
-    ///     fn poll_next(
+    /// impl<T> CoopUnboundedReceiver<T> {
+    ///     fn poll_recv(
     ///         mut self: Pin<&mut Self>,
     ///         cx: &mut Context<'_>
     ///     ) -> Poll<Option<T>> {
-    ///         let coop = ready!(coop::poll_proceed(cx));
-    ///         match self.receiver.poll_next_unpin(cx) {
+    ///         let coop = match coop::poll_proceed(cx) {
+    ///             Poll::Ready(coop) => coop,
+    ///             Poll::Pending => return Poll::Pending,
+    ///         };
+    ///
+    ///         match self.receiver.poll_recv(cx) {
     ///             Poll::Ready(v) => {
     ///                 // We received a value, so consume budget.
     ///                 coop.made_progress();
@@ -474,6 +478,8 @@ cfg_coop! {
     /// same way Tokio channels do.
     ///
     /// ```
+    /// #![allow(deprecated)]
+    ///
     /// use tokio::task::coop::cooperative;
     /// use futures::channel::mpsc::Receiver;
     /// use futures::stream::StreamExt;

@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::signal::unix::Signal;
@@ -41,11 +41,19 @@ impl SignalStream {
     }
 }
 
-impl Stream for SignalStream {
+impl AsyncIterator for SignalStream {
     type Item = ();
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
-        self.inner.poll_recv(cx)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<()> {
+        match self.inner.poll_recv(cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

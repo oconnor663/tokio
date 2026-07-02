@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::fmt;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -14,6 +13,15 @@ pin_project! {
         stream: St,
         f: F,
         done: bool,
+    }
+}
+
+impl<St, F> FusedStream for MapWhile<St, F>
+where
+    Self: AsyncIterator,
+{
+    fn is_terminated(&self) -> bool {
+        self.done
     }
 }
 
@@ -39,28 +47,43 @@ impl<St, F> MapWhile<St, F> {
     }
 }
 
-impl<St, F, T> Stream for MapWhile<St, F>
+impl<St, F, T> AsyncIterator for MapWhile<St, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(St::Item) -> Option<T>,
 {
     type Item = T;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<T> {
         let me = self.project();
         if *me.done {
-            return Poll::Ready(None);
+            return PollNext::Done;
         }
 
         let f = me.f;
-        let done = me.done;
-        me.stream.poll_next(cx).map(|opt| {
-            let mapped = opt.and_then(f);
-            if mapped.is_none() {
-                *done = true;
+        match me.stream.poll_next(cx) {
+            PollNext::Item(item) => match f(item) {
+                Some(item) => PollNext::Item(item),
+                None => {
+                    *me.done = true;
+                    PollNext::Done
+                }
+            },
+            PollNext::Pending => PollNext::Pending,
+            PollNext::Done => {
+                *me.done = true;
+                PollNext::Done
             }
-            mapped
-        })
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me = self.project();
+        if *me.done {
+            Poll::Ready(())
+        } else {
+            me.stream.poll_progress(cx)
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -70,14 +93,5 @@ where
 
         let (_, upper) = self.stream.size_hint();
         (0, upper)
-    }
-}
-
-impl<St, F> FusedStream for MapWhile<St, F>
-where
-    Self: Stream,
-{
-    fn is_terminated(&self) -> bool {
-        self.done
     }
 }

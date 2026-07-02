@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::fmt;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -39,32 +38,41 @@ impl<St, F> TakeWhile<St, F> {
     }
 }
 
-impl<St, F> Stream for TakeWhile<St, F>
+impl<St, F> AsyncIterator for TakeWhile<St, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(&St::Item) -> bool,
 {
     type Item = St::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         if !*self.as_mut().project().done {
-            self.as_mut().project().stream.poll_next(cx).map(|ready| {
-                let ready = ready.and_then(|item| {
+            match self.as_mut().project().stream.poll_next(cx) {
+                PollNext::Item(item) => {
                     if !(self.as_mut().project().predicate)(&item) {
-                        None
+                        *self.as_mut().project().done = true;
+                        PollNext::Done
                     } else {
-                        Some(item)
+                        PollNext::Item(item)
                     }
-                });
-
-                if ready.is_none() {
-                    *self.as_mut().project().done = true;
                 }
-
-                ready
-            })
+                PollNext::Pending => PollNext::Pending,
+                PollNext::Done => {
+                    *self.as_mut().project().done = true;
+                    PollNext::Done
+                }
+            }
         } else {
-            Poll::Ready(None)
+            PollNext::Done
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me = self.project();
+        if *me.done {
+            Poll::Ready(())
+        } else {
+            me.stream.poll_progress(cx)
         }
     }
 
@@ -81,7 +89,7 @@ where
 
 impl<St, F> FusedStream for TakeWhile<St, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(&St::Item) -> bool,
 {
     fn is_terminated(&self) -> bool {

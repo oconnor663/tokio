@@ -1,5 +1,9 @@
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
 use futures_core::FusedStream;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::StreamExt;
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -9,19 +13,23 @@ struct Alternate {
     state: i32,
 }
 
-impl Stream for Alternate {
+impl AsyncIterator for Alternate {
     type Item = i32;
 
-    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<i32>> {
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> PollNext<i32> {
         let val = self.state;
         self.state += 1;
 
         // if it's even, Some(i32), else None
         if val % 2 == 0 {
-            Poll::Ready(Some(val))
+            PollNext::Item(val)
         } else {
-            Poll::Ready(None)
+            PollNext::Done
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

@@ -1,8 +1,9 @@
+use core::async_iter::{AsyncIterator, PollNext};
+use std::collections::VecDeque;
 use std::pin::Pin;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::Receiver;
 
-use futures_core::Stream;
 use tokio_util::sync::ReusableBoxFuture;
 
 use std::fmt;
@@ -38,7 +39,11 @@ use std::task::{ready, Context, Poll};
 #[cfg_attr(docsrs, doc(cfg(feature = "sync")))]
 pub struct BroadcastStream<T> {
     inner: ReusableBoxFuture<'static, (Result<T, RecvError>, Receiver<T>)>,
+    ready: VecDeque<Result<T, BroadcastStreamRecvError>>,
+    done: bool,
 }
+
+impl<T> Unpin for BroadcastStream<T> {}
 
 /// An error returned from the inner stream of a [`BroadcastStream`].
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -70,20 +75,66 @@ impl<T: 'static + Clone + Send> BroadcastStream<T> {
     pub fn new(rx: Receiver<T>) -> Self {
         Self {
             inner: ReusableBoxFuture::new(make_future(rx)),
+            ready: VecDeque::new(),
+            done: false,
         }
     }
 }
 
-impl<T: 'static + Clone + Send> Stream for BroadcastStream<T> {
+impl<T: 'static + Clone + Send> AsyncIterator for BroadcastStream<T> {
     type Item = Result<T, BroadcastStreamRecvError>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let (result, rx) = ready!(self.inner.poll(cx));
-        self.inner.set(make_future(rx));
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        let this = self.get_mut();
+        if let Some(item) = this.ready.pop_front() {
+            return PollNext::Item(item);
+        }
+
+        if this.done {
+            return PollNext::Done;
+        }
+
+        let (result, rx) = match this.inner.poll(cx) {
+            Poll::Ready(value) => value,
+            Poll::Pending => return PollNext::Pending,
+        };
         match result {
-            Ok(item) => Poll::Ready(Some(Ok(item))),
-            Err(RecvError::Closed) => Poll::Ready(None),
+            Ok(item) => {
+                this.inner.set(make_future(rx));
+                PollNext::Item(Ok(item))
+            }
+            Err(RecvError::Closed) => {
+                this.done = true;
+                PollNext::Done
+            }
             Err(RecvError::Lagged(n)) => {
-                Poll::Ready(Some(Err(BroadcastStreamRecvError::Lagged(n))))
+                this.inner.set(make_future(rx));
+                PollNext::Item(Err(BroadcastStreamRecvError::Lagged(n)))
+            }
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(());
+        }
+
+        loop {
+            let (result, rx) = ready!(this.inner.poll(cx));
+            match result {
+                Ok(item) => {
+                    this.ready.push_back(Ok(item));
+                    this.inner.set(make_future(rx));
+                }
+                Err(RecvError::Closed) => {
+                    this.done = true;
+                    return Poll::Ready(());
+                }
+                Err(RecvError::Lagged(n)) => {
+                    this.ready.push_back(Err(BroadcastStreamRecvError::Lagged(n)));
+                    this.inner.set(make_future(rx));
+                }
             }
         }
     }

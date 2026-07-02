@@ -1,11 +1,14 @@
 #![warn(rust_2018_idioms)]
 #![cfg(feature = "full")]
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use futures::{Stream, StreamExt};
 use tokio::time::{self, Duration, Instant, Interval, MissedTickBehavior};
+use tokio_stream::StreamExt;
 use tokio_test::{assert_pending, assert_ready, assert_ready_eq, task};
 
 // Takes the `Interval` task, `start` variable, and optional time deltas
@@ -374,16 +377,45 @@ struct IntervalStreamer {
     counter: u32,
     timer: Interval,
     wake_on_pending: bool,
+    ready: Option<u32>,
 }
 
-impl Stream for IntervalStreamer {
+impl AsyncIterator for IntervalStreamer {
     type Item = u32;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         let this = Pin::into_inner(self);
 
+        if let Some(item) = this.ready.take() {
+            return PollNext::Item(item);
+        }
+
         if this.counter > 12 {
-            return Poll::Ready(None);
+            return PollNext::Done;
+        }
+
+        match this.timer.poll_tick(cx) {
+            Poll::Pending => PollNext::Pending,
+            Poll::Ready(_) => {
+                this.counter += 1;
+                if this.counter % 4 == 0 {
+                    PollNext::Item(this.counter)
+                } else {
+                    if this.wake_on_pending {
+                        // Schedule this task for wake-up
+                        cx.waker().wake_by_ref();
+                    }
+                    PollNext::Pending
+                }
+            }
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = Pin::into_inner(self);
+
+        if this.ready.is_some() || this.counter > 12 {
+            return Poll::Ready(());
         }
 
         match this.timer.poll_tick(cx) {
@@ -391,10 +423,10 @@ impl Stream for IntervalStreamer {
             Poll::Ready(_) => {
                 this.counter += 1;
                 if this.counter % 4 == 0 {
-                    Poll::Ready(Some(this.counter))
+                    this.ready = Some(this.counter);
+                    Poll::Ready(())
                 } else {
                     if this.wake_on_pending {
-                        // Schedule this task for wake-up
                         cx.waker().wake_by_ref();
                     }
                     Poll::Pending
@@ -410,6 +442,7 @@ async fn stream_with_interval_poll_tick_self_waking() {
         counter: 0,
         timer: tokio::time::interval(tokio::time::Duration::from_millis(10)),
         wake_on_pending: true,
+        ready: None,
     };
 
     let (res_tx, mut res_rx) = tokio::sync::mpsc::channel(12);
@@ -442,6 +475,7 @@ async fn stream_with_interval_poll_tick_no_waking() {
         counter: 0,
         timer: tokio::time::interval(tokio::time::Duration::from_millis(10)),
         wake_on_pending: false,
+        ready: None,
     };
 
     let (res_tx, mut res_rx) = tokio::sync::mpsc::channel(12);

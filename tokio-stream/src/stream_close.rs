@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use pin_project_lite::pin_project;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -55,28 +55,35 @@ impl<S> StreamNotifyClose<S> {
     }
 }
 
-impl<S> Stream for StreamNotifyClose<S>
+impl<S> AsyncIterator for StreamNotifyClose<S>
 where
-    S: Stream,
+    S: AsyncIterator,
 {
     type Item = Option<S::Item>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         // We can't invoke poll_next after it ended, so we unset the inner stream as a marker.
         match self
             .as_mut()
             .project()
             .inner
             .as_pin_mut()
-            .map(|stream| S::poll_next(stream, cx))
+            .map(|stream| AsyncIterator::poll_next(stream, cx))
         {
-            Some(Poll::Ready(Some(item))) => Poll::Ready(Some(Some(item))),
-            Some(Poll::Ready(None)) => {
+            Some(PollNext::Item(item)) => PollNext::Item(Some(item)),
+            Some(PollNext::Done) => {
                 self.project().inner.set(None);
-                Poll::Ready(Some(None))
+                PollNext::Item(None)
             }
-            Some(Poll::Pending) => Poll::Pending,
-            None => Poll::Ready(None),
+            Some(PollNext::Pending) => PollNext::Pending,
+            None => PollNext::Done,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        match self.project().inner.as_pin_mut() {
+            Some(stream) => stream.poll_progress(cx),
+            None => Poll::Ready(()),
         }
     }
 

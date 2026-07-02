@@ -1,12 +1,47 @@
-use tokio_stream::{self as stream, Stream, StreamExt};
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
+
+use std::task::Poll;
+
+use tokio_stream::{self as stream, StreamExt};
 use tokio_test::task;
-use tokio_test::{assert_pending, assert_ready};
 
 mod support {
     pub(crate) mod mpsc;
 }
 
 use support::mpsc;
+
+macro_rules! assert_next_pending {
+    ($e:expr) => {
+        match $e {
+            PollNext::Pending => {}
+            PollNext::Item(_) => panic!("item"),
+            PollNext::Done => panic!("done"),
+        }
+    };
+}
+
+macro_rules! assert_next_item {
+    ($e:expr, $expect:expr) => {
+        match $e {
+            PollNext::Item(item) => assert_eq!(item, $expect),
+            PollNext::Pending => panic!("pending"),
+            PollNext::Done => panic!("done"),
+        }
+    };
+}
+
+macro_rules! assert_next_done {
+    ($e:expr) => {
+        match $e {
+            PollNext::Done => {}
+            PollNext::Item(_) => panic!("item"),
+            PollNext::Pending => panic!("pending"),
+        }
+    };
+}
 
 #[tokio::test]
 async fn merge_sync_streams() {
@@ -30,45 +65,53 @@ async fn merge_async_streams() {
 
     assert_eq!(rx.size_hint(), (0, None));
 
-    assert_pending!(rx.poll_next());
+    assert_next_pending!(rx.poll_next());
 
     tx1.send(1).unwrap();
 
     assert!(rx.is_woken());
-    assert_eq!(Some(1), assert_ready!(rx.poll_next()));
+    assert_next_item!(rx.poll_next(), 1);
 
-    assert_pending!(rx.poll_next());
+    assert_next_pending!(rx.poll_next());
     tx2.send(2).unwrap();
 
     assert!(rx.is_woken());
-    assert_eq!(Some(2), assert_ready!(rx.poll_next()));
-    assert_pending!(rx.poll_next());
+    assert_next_item!(rx.poll_next(), 2);
+    assert_next_pending!(rx.poll_next());
 
     drop(tx1);
     assert!(rx.is_woken());
-    assert_pending!(rx.poll_next());
+    assert_next_pending!(rx.poll_next());
 
     tx2.send(3).unwrap();
     assert!(rx.is_woken());
-    assert_eq!(Some(3), assert_ready!(rx.poll_next()));
-    assert_pending!(rx.poll_next());
+    assert_next_item!(rx.poll_next(), 3);
+    assert_next_pending!(rx.poll_next());
 
     drop(tx2);
     assert!(rx.is_woken());
-    assert_eq!(None, assert_ready!(rx.poll_next()));
+    assert_next_done!(rx.poll_next());
 }
 
 #[test]
 fn size_overflow() {
     struct Monster;
 
-    impl tokio_stream::Stream for Monster {
+    impl AsyncIterator for Monster {
         type Item = ();
+
         fn poll_next(
             self: std::pin::Pin<&mut Self>,
             _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<()>> {
+        ) -> PollNext<()> {
             panic!()
+        }
+
+        fn poll_progress(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> Poll<()> {
+            Poll::Ready(())
         }
 
         fn size_hint(&self) -> (usize, Option<usize>) {

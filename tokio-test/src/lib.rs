@@ -4,6 +4,7 @@
     rust_2018_idioms,
     unreachable_pub
 )]
+#![feature(async_iterator)]
 #![doc(test(
     no_crate_inject,
     attr(deny(warnings, rust_2018_idioms), allow(dead_code, unused_variables))
@@ -11,6 +12,8 @@
 
 //! Tokio and Futures based testing utilities
 
+#[doc(hidden)]
+pub mod assert;
 pub mod io;
 pub mod stream_mock;
 

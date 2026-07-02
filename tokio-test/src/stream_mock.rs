@@ -1,9 +1,9 @@
 #![cfg(not(loom))]
 
-//! A mock stream implementing [`Stream`].
+//! A mock stream implementing [`AsyncIterator`].
 //!
 //! # Overview
-//! This crate provides a `StreamMock` that can be used to test code that interacts with streams.
+//! This crate provides a `StreamMock` that can be used to test code that interacts with async iterators.
 //! It allows you to mock the behavior of a stream and control the items it yields and the waiting
 //! intervals between items.
 //!
@@ -13,6 +13,7 @@
 //!
 //! # Example
 //! ```rust
+//! #![allow(deprecated)]
 //!
 //! use futures_util::StreamExt;
 //! use std::time::Duration;
@@ -35,12 +36,12 @@
 //! ```
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::pin::Pin;
-use std::task::{ready, Poll};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures_core::Stream;
-use std::future::Future;
+use core::async_iter::{AsyncIterator, PollNext};
 use tokio::time::{sleep_until, Instant, Sleep};
 
 #[derive(Debug, Clone)]
@@ -98,7 +99,7 @@ impl<T: Unpin> Default for StreamMockBuilder<T> {
     }
 }
 
-/// A mock stream implementing [`Stream`]
+/// A mock stream implementing [`AsyncIterator`]
 ///
 /// See [`StreamMockBuilder`] for more information.
 #[derive(Debug)]
@@ -113,33 +114,38 @@ impl<T: Unpin> StreamMock<T> {
     }
 }
 
-impl<T: Unpin> Stream for StreamMock<T> {
+impl<T: Unpin> AsyncIterator for StreamMock<T> {
     type Item = T;
 
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         // Try polling the sleep future first
         if let Some(ref mut sleep) = self.sleep {
-            ready!(Pin::new(sleep).poll(cx));
+            if sleep.as_mut().poll(cx).is_pending() {
+                return PollNext::Pending;
+            }
+
             // Since we're ready, discard the sleep future
             self.sleep.take();
         }
 
         match self.next_action() {
             Some(action) => match action {
-                Action::Next(item) => Poll::Ready(Some(item)),
+                Action::Next(item) => PollNext::Item(item),
                 Action::Wait(duration) => {
                     // Set up a sleep future and schedule this future to be polled again for it.
                     self.sleep = Some(Box::pin(sleep_until(Instant::now() + duration)));
                     cx.waker().wake_by_ref();
 
-                    Poll::Pending
+                    PollNext::Pending
                 }
             },
-            None => Poll::Ready(None),
+            None => PollNext::Done,
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        assert!(self.sleep.is_none());
+        Poll::Ready(())
     }
 }
 

@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::fmt;
 use core::future::Future;
 use core::pin::Pin;
@@ -40,15 +39,15 @@ impl<St, Fut, F> Then<St, Fut, F> {
     }
 }
 
-impl<St, F, Fut> Stream for Then<St, Fut, F>
+impl<St, F, Fut> AsyncIterator for Then<St, Fut, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     Fut: Future,
     F: FnMut(St::Item) -> Fut,
 {
     type Item = Fut::Output;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Fut::Output>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Fut::Output> {
         let mut me = self.project();
 
         loop {
@@ -56,20 +55,26 @@ where
                 match future.poll(cx) {
                     Poll::Ready(item) => {
                         me.future.set(None);
-                        return Poll::Ready(Some(item));
+                        return PollNext::Item(item);
                     }
-                    Poll::Pending => return Poll::Pending,
+                    Poll::Pending => return PollNext::Pending,
                 }
             }
 
             match me.stream.as_mut().poll_next(cx) {
-                Poll::Ready(Some(item)) => {
+                PollNext::Item(item) => {
                     me.future.set(Some((me.f)(item)));
                 }
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Pending => return Poll::Pending,
+                PollNext::Done => return PollNext::Done,
+                PollNext::Pending => return PollNext::Pending,
             }
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let me = self.project();
+        assert!(me.future.is_none());
+        me.stream.poll_progress(cx)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

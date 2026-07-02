@@ -1,15 +1,8 @@
-use async_stream::stream;
 use tokio::sync::mpsc::{self, UnboundedSender};
-use tokio_stream::Stream;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
-pub fn unbounded_channel_stream<T: Unpin>() -> (UnboundedSender<T>, impl Stream<Item = T>) {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+pub fn unbounded_channel_stream<T>() -> (UnboundedSender<T>, UnboundedReceiverStream<T>) {
+    let (tx, rx) = mpsc::unbounded_channel();
 
-    let stream = stream! {
-        while let Some(item) = rx.recv().await {
-            yield item;
-        }
-    };
-
-    (tx, stream)
+    (tx, UnboundedReceiverStream::new(rx))
 }

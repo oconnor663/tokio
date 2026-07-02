@@ -1,8 +1,7 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::fmt;
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use futures_core::FusedStream;
 use pin_project_lite::pin_project;
 
@@ -13,6 +12,16 @@ pin_project! {
         #[pin]
         stream: St,
         f: F,
+    }
+}
+
+impl<St, F> FusedStream for Filter<St, F>
+where
+    St: FusedStream,
+    F: FnMut(&St::Item) -> bool,
+{
+    fn is_terminated(&self) -> bool {
+        self.stream.is_terminated()
     }
 }
 
@@ -33,37 +42,32 @@ impl<St, F> Filter<St, F> {
     }
 }
 
-impl<St, F> Stream for Filter<St, F>
+impl<St, F> AsyncIterator for Filter<St, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(&St::Item) -> bool,
 {
     type Item = St::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<St::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<St::Item> {
         loop {
-            match ready!(self.as_mut().project().stream.poll_next(cx)) {
-                Some(e) => {
+            match self.as_mut().project().stream.poll_next(cx) {
+                PollNext::Item(e) => {
                     if (self.as_mut().project().f)(&e) {
-                        return Poll::Ready(Some(e));
+                        return PollNext::Item(e);
                     }
                 }
-                None => return Poll::Ready(None),
+                PollNext::Pending => return PollNext::Pending,
+                PollNext::Done => return PollNext::Done,
             }
         }
     }
 
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().stream.poll_progress(cx)
+    }
+
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, self.stream.size_hint().1) // can't know a lower bound, due to the predicate
-    }
-}
-
-impl<St, F> FusedStream for Filter<St, F>
-where
-    St: FusedStream,
-    F: FnMut(&St::Item) -> bool,
-{
-    fn is_terminated(&self) -> bool {
-        self.stream.is_terminated()
     }
 }

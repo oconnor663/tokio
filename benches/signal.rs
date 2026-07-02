@@ -2,36 +2,9 @@
 #![cfg(unix)]
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 use tokio::runtime;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
-
-struct Spinner {
-    count: usize,
-}
-
-impl Future for Spinner {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.count > 3 {
-            Poll::Ready(())
-        } else {
-            self.count += 1;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    }
-}
-
-impl Spinner {
-    fn new() -> Self {
-        Self { count: 0 }
-    }
-}
 
 pub fn send_signal(signal: libc::c_int) {
     use libc::{getpid, kill};
@@ -41,9 +14,19 @@ pub fn send_signal(signal: libc::c_int) {
     }
 }
 
+fn drain_pending(rx: &mut mpsc::Receiver<()>) {
+    while rx.try_recv().is_ok() {}
+}
+
 fn many_signals(c: &mut Criterion) {
+    if !std::env::args().any(|arg| arg == "--bench") {
+        return;
+    }
+
     let num_signals = 10;
     let (tx, mut rx) = mpsc::channel(num_signals);
+    let num_listeners = num_signals * 2;
+    let (ready_tx, mut ready_rx) = mpsc::channel(num_listeners);
 
     // Intentionally single threaded to measure delays in propagating wakes
     let rt = runtime::Builder::new_current_thread()
@@ -53,8 +36,10 @@ fn many_signals(c: &mut Criterion) {
 
     let spawn_signal = |kind| {
         let tx = tx.clone();
+        let ready_tx = ready_tx.clone();
         rt.spawn(async move {
             let mut signal = signal(kind).expect("failed to create signal");
+            let _ = ready_tx.send(()).await;
 
             while signal.recv().await.is_some() {
                 if tx.send(()).await.is_err() {
@@ -70,23 +55,25 @@ fn many_signals(c: &mut Criterion) {
         spawn_signal(SignalKind::io());
     }
     drop(tx);
+    drop(ready_tx);
 
-    // Turn the runtime for a while to ensure that all the spawned
-    // tasks have been polled at least once
-    rt.block_on(Spinner::new());
+    rt.block_on(async {
+        for _ in 0..num_listeners {
+            ready_rx.recv().await.expect("listener registration failed");
+        }
+    });
 
     c.bench_function("many_signals", |b| {
         b.iter(|| {
             rt.block_on(async {
+                drain_pending(&mut rx);
                 send_signal(libc::SIGCHLD);
-                for _ in 0..num_signals {
-                    rx.recv().await.expect("channel closed");
-                }
+                rx.recv().await.expect("channel closed");
 
+                drain_pending(&mut rx);
                 send_signal(libc::SIGIO);
-                for _ in 0..num_signals {
-                    rx.recv().await.expect("channel closed");
-                }
+                rx.recv().await.expect("channel closed");
+                drain_pending(&mut rx);
             });
         })
     });

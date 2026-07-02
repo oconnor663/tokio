@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::signal::windows::{CtrlBreak, CtrlC};
@@ -42,11 +42,19 @@ impl CtrlCStream {
     }
 }
 
-impl Stream for CtrlCStream {
+impl AsyncIterator for CtrlCStream {
     type Item = ();
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
-        self.inner.poll_recv(cx)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<()> {
+        match self.inner.poll_recv(cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 
@@ -101,11 +109,19 @@ impl CtrlBreakStream {
     }
 }
 
-impl Stream for CtrlBreakStream {
+impl AsyncIterator for CtrlBreakStream {
     type Item = ();
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
-        self.inner.poll_recv(cx)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<()> {
+        match self.inner.poll_recv(cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

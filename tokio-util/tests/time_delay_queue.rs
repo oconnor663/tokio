@@ -2,8 +2,8 @@
 #![warn(rust_2018_idioms)]
 #![cfg(feature = "full")]
 
-use futures::StreamExt;
 use tokio::time::{self, sleep, sleep_until, Duration, Instant};
+use tokio_stream::StreamExt;
 use tokio_test::{assert_pending, assert_ready, task};
 use tokio_util::time::DelayQueue;
 

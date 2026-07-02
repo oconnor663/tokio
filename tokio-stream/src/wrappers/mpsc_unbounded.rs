@@ -1,4 +1,4 @@
-use crate::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -55,11 +55,19 @@ impl<T> UnboundedReceiverStream<T> {
     }
 }
 
-impl<T> Stream for UnboundedReceiverStream<T> {
+impl<T> AsyncIterator for UnboundedReceiverStream<T> {
     type Item = T;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.poll_recv(cx)
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        match self.inner.poll_recv(cx) {
+            Poll::Ready(Some(item)) => PollNext::Item(item),
+            Poll::Ready(None) => PollNext::Done,
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 
     /// Returns the bounds of the stream based on the underlying receiver.

@@ -7,6 +7,9 @@
     feature = "io-util",
     not(all(target_os = "wasi", target_env = "p1")),
 ))]
+#![feature(async_iterator)]
+
+use core::async_iter::{AsyncIterator, PollNext};
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -58,19 +61,46 @@ use std::sync::{
     Arc,
 };
 use std::task::{Context, Poll};
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::StreamExt;
 
 struct TrackPolls<'a> {
     npolls: Arc<AtomicUsize>,
     listener: &'a mut TcpListener,
+    ready: Option<io::Result<(TcpStream, SocketAddr)>>,
 }
 
-impl<'a> Stream for TrackPolls<'a> {
+impl<'a> AsyncIterator for TrackPolls<'a> {
     type Item = io::Result<(TcpStream, SocketAddr)>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.npolls.fetch_add(1, SeqCst);
-        self.listener.poll_accept(cx).map(Some)
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
+        let this = Pin::into_inner(self);
+
+        if let Some(item) = this.ready.take() {
+            return PollNext::Item(item);
+        }
+
+        this.npolls.fetch_add(1, SeqCst);
+        match this.listener.poll_accept(cx) {
+            Poll::Ready(item) => PollNext::Item(item),
+            Poll::Pending => PollNext::Pending,
+        }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = Pin::into_inner(self);
+
+        if this.ready.is_some() {
+            return Poll::Ready(());
+        }
+
+        this.npolls.fetch_add(1, SeqCst);
+        match this.listener.poll_accept(cx) {
+            Poll::Ready(item) => {
+                this.ready = Some(item);
+                Poll::Ready(())
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -86,6 +116,7 @@ async fn no_extra_poll() {
         let mut incoming = TrackPolls {
             npolls: Arc::new(AtomicUsize::new(0)),
             listener: &mut listener,
+            ready: None,
         };
         assert_ok!(tx.send(Arc::clone(&incoming.npolls)));
         while incoming.next().await.is_some() {

@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use futures_core::stream::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use futures_sink::Sink;
 use pin_project_lite::pin_project;
 use std::pin::Pin;
@@ -68,9 +68,13 @@ where
     }
 }
 
-impl<S: Stream> Stream for CopyToBytes<S> {
+impl<S: AsyncIterator> AsyncIterator for CopyToBytes<S> {
     type Item = S::Item;
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         self.project().inner.poll_next(cx)
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().inner.poll_progress(cx)
     }
 }

@@ -1,4 +1,5 @@
 //! Module defining an Either type.
+use core::async_iter::{AsyncIterator, PollNext};
 use std::{
     future::Future,
     io::SeekFrom,
@@ -167,15 +168,19 @@ where
     }
 }
 
-impl<L, R> futures_core::stream::Stream for Either<L, R>
+impl<L, R> AsyncIterator for Either<L, R>
 where
-    L: futures_core::stream::Stream,
-    R: futures_core::stream::Stream<Item = L::Item>,
+    L: AsyncIterator,
+    R: AsyncIterator<Item = L::Item>,
 {
     type Item = L::Item;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         delegate_call!(self.poll_next(cx))
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        delegate_call!(self.poll_progress(cx))
     }
 }
 

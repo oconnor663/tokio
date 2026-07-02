@@ -1,6 +1,6 @@
 use crate::codec::{Decoder, Encoder};
 
-use futures_core::Stream;
+use core::async_iter::{AsyncIterator, PollNext};
 use tokio::{io::ReadBuf, net::UdpSocket};
 
 use bytes::{BufMut, BytesMut};
@@ -51,14 +51,14 @@ const INITIAL_WR_CAPACITY: usize = 8 * 1024;
 
 impl<C, T> Unpin for UdpFramed<C, T> {}
 
-impl<C, T> Stream for UdpFramed<C, T>
+impl<C, T> AsyncIterator for UdpFramed<C, T>
 where
     T: Borrow<UdpSocket>,
     C: Decoder,
 {
     type Item = Result<(C::Item, SocketAddr), C::Error>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         let pin = self.get_mut();
 
         pin.rd.reserve(INITIAL_RD_CAPACITY);
@@ -66,12 +66,17 @@ where
         loop {
             // Are there still bytes left in the read buffer to decode?
             if pin.is_readable {
-                if let Some(frame) = pin.codec.decode_eof(&mut pin.rd)? {
+                let frame = match pin.codec.decode_eof(&mut pin.rd) {
+                    Ok(frame) => frame,
+                    Err(err) => return PollNext::Item(Err(err)),
+                };
+
+                if let Some(frame) = frame {
                     let current_addr = pin
                         .current_addr
                         .expect("will always be set before this line is called");
 
-                    return Poll::Ready(Some(Ok((frame, current_addr))));
+                    return PollNext::Item(Ok((frame, current_addr)));
                 }
 
                 // if this line has been reached then decode has returned `None`.
@@ -86,10 +91,16 @@ where
                 let buf = unsafe { pin.rd.chunk_mut().as_uninit_slice_mut() };
                 let mut read = ReadBuf::uninit(buf);
                 let ptr = read.filled().as_ptr();
-                let res = ready!(pin.socket.borrow().poll_recv_from(cx, &mut read));
+                let res = match pin.socket.borrow().poll_recv_from(cx, &mut read) {
+                    Poll::Ready(res) => res,
+                    Poll::Pending => return PollNext::Pending,
+                };
 
                 assert_eq!(ptr, read.filled().as_ptr());
-                let addr = res?;
+                let addr = match res {
+                    Ok(addr) => addr,
+                    Err(err) => return PollNext::Item(Err(err.into())),
+                };
 
                 let filled = read.filled().len();
                 // Safety: This is guaranteed to be the number of initialized (and read) bytes due
@@ -102,6 +113,10 @@ where
             pin.current_addr = Some(addr);
             pin.is_readable = true;
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
 

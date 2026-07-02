@@ -617,27 +617,24 @@ mod util;
 /// stream for our different types.
 ///
 /// While this may seem unfortunate, not all is lost as you can get much of the
-/// `Stream` support with `async/await` and `while let` loops. It is also possible
-/// to create a `impl Stream` from `async fn` using the [`async-stream`] crate.
+/// `Stream` support with `async/await` and `while let` loops. The
+/// [`tokio-stream`] crate also provides wrappers that turn Tokio types into
+/// async iterators.
 ///
 /// [`tokio-stream`]: https://docs.rs/tokio-stream
-/// [`async-stream`]: https://docs.rs/async-stream
 /// [RFC]: https://github.com/rust-lang/rfcs/pull/2996
 ///
 /// # Example
 ///
-/// Convert a [`sync::mpsc::Receiver`] to an `impl Stream`.
+/// Convert a [`sync::mpsc::Receiver`] to an async iterator.
 ///
 /// ```rust,no_run
 /// use tokio::sync::mpsc;
+/// use tokio_stream::wrappers::ReceiverStream;
 ///
-/// let (tx, mut rx) = mpsc::channel::<usize>(16);
+/// let (tx, rx) = mpsc::channel::<usize>(16);
 ///
-/// let stream = async_stream::stream! {
-///     while let Some(item) = rx.recv().await {
-///         yield item;
-///     }
-/// };
+/// let stream = ReceiverStream::new(rx);
 /// ```
 pub mod stream {}
 

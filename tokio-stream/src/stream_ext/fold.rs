@@ -1,9 +1,8 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::future::Future;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
-use core::task::{ready, Context, Poll};
+use core::task::{Context, Poll};
 use pin_project_lite::pin_project;
 
 pin_project! {
@@ -34,7 +33,7 @@ impl<St, B, F> FoldFuture<St, B, F> {
 
 impl<St, B, F> Future for FoldFuture<St, B, F>
 where
-    St: Stream,
+    St: AsyncIterator,
     F: FnMut(B, St::Item) -> B,
 {
     type Output = B;
@@ -42,15 +41,14 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut me = self.project();
         loop {
-            let next = ready!(me.stream.as_mut().poll_next(cx));
-
-            match next {
-                Some(v) => {
+            match me.stream.as_mut().poll_next(cx) {
+                PollNext::Item(v) => {
                     let old = me.acc.take().unwrap();
                     let new = (me.f)(old, v);
                     *me.acc = Some(new);
                 }
-                None => return Poll::Ready(me.acc.take().unwrap()),
+                PollNext::Pending => return Poll::Pending,
+                PollNext::Done => return Poll::Ready(me.acc.take().unwrap()),
             }
         }
     }

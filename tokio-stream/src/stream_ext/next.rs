@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::future::Future;
 use core::marker::PhantomPinned;
 use core::pin::Pin;
@@ -34,11 +33,15 @@ impl<'a, St: ?Sized> Next<'a, St> {
     }
 }
 
-impl<St: ?Sized + Stream + Unpin> Future for Next<'_, St> {
+impl<St: ?Sized + AsyncIterator + Unpin> Future for Next<'_, St> {
     type Output = Option<St::Item>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let me = self.project();
-        Pin::new(me.stream).poll_next(cx)
+        match Pin::new(me.stream).poll_next(cx) {
+            PollNext::Item(item) => Poll::Ready(Some(item)),
+            PollNext::Pending => Poll::Pending,
+            PollNext::Done => Poll::Ready(None),
+        }
     }
 }

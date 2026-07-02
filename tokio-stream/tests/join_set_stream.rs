@@ -1,9 +1,12 @@
 #![cfg(feature = "rt")]
+#![feature(async_iterator)]
 
-use futures::{Stream, StreamExt};
+use core::async_iter::AsyncIterator;
+
 use std::collections::HashSet;
 use tokio::task::JoinSet;
 use tokio_stream::wrappers::JoinSetStream;
+use tokio_stream::StreamExt;
 
 #[tokio::test]
 async fn size_hint_stream() {

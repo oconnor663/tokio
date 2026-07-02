@@ -22,20 +22,10 @@
 #[macro_export]
 macro_rules! assert_ready {
     ($e:expr) => {{
-        use core::task::Poll;
-        match $e {
-            Poll::Ready(v) => v,
-            Poll::Pending => panic!("pending"),
-        }
+        $crate::assert::AssertReady::assert_ready($e)
     }};
     ($e:expr, $($msg:tt)+) => {{
-        use core::task::Poll;
-        match $e {
-            Poll::Ready(v) => v,
-            Poll::Pending => {
-                panic!("pending; {}", format_args!($($msg)+))
-            }
-        }
+        $crate::assert::AssertReady::assert_ready_with($e, format_args!($($msg)+))
     }};
 }
 
@@ -127,20 +117,10 @@ macro_rules! assert_ready_err {
 #[macro_export]
 macro_rules! assert_pending {
     ($e:expr) => {{
-        use core::task::Poll;
-        match $e {
-            Poll::Pending => {}
-            Poll::Ready(v) => panic!("ready; value = {:?}", v),
-        }
+        $crate::assert::AssertPending::assert_pending($e)
     }};
     ($e:expr, $($msg:tt)+) => {{
-        use core::task::Poll;
-        match $e {
-            Poll::Pending => {}
-            Poll::Ready(v) => {
-                panic!("ready; value = {:?}; {}", v, format_args!($($msg)+))
-            }
-        }
+        $crate::assert::AssertPending::assert_pending_with($e, format_args!($($msg)+))
     }};
 }
 

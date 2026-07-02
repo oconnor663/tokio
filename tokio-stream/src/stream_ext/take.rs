@@ -1,5 +1,4 @@
-use crate::Stream;
-
+use core::async_iter::{AsyncIterator, PollNext};
 use core::cmp;
 use core::fmt;
 use core::pin::Pin;
@@ -34,28 +33,34 @@ impl<St> Take<St> {
     }
 }
 
-impl<St> Stream for Take<St>
+impl<St> AsyncIterator for Take<St>
 where
-    St: Stream,
+    St: AsyncIterator,
 {
     type Item = St::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         if *self.as_mut().project().remaining > 0 {
-            self.as_mut().project().stream.poll_next(cx).map(|ready| {
-                match &ready {
-                    Some(_) => {
+            match self.as_mut().project().stream.poll_next(cx) {
+                PollNext::Item(item) => {
+                    {
                         *self.as_mut().project().remaining -= 1;
                     }
-                    None => {
-                        *self.as_mut().project().remaining = 0;
-                    }
+                    PollNext::Item(item)
                 }
-                ready
-            })
+                PollNext::Pending => PollNext::Pending,
+                PollNext::Done => {
+                    *self.as_mut().project().remaining = 0;
+                    PollNext::Done
+                }
+            }
         } else {
-            Poll::Ready(None)
+            PollNext::Done
         }
+    }
+
+    fn poll_progress(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().stream.poll_progress(cx)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -78,7 +83,7 @@ where
 
 impl<St> FusedStream for Take<St>
 where
-    St: Stream,
+    St: AsyncIterator,
 {
     fn is_terminated(&self) -> bool {
         self.remaining == 0

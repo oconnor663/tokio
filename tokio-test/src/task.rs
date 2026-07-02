@@ -6,7 +6,7 @@
 //! [`Spawn`] within a tokio context, this means that as long as you are inside the
 //! runtime it will work and you can poll it via [`Spawn`].
 //!
-//! [`Spawn`] also supports [`Stream`] to call `poll_next` without pinning
+//! [`Spawn`] also supports [`AsyncIterator`] to call `poll_next` without pinning
 //! or context.
 //!
 //! In addition to circumventing the need for pinning and context, [`Spawn`] also tracks
@@ -25,6 +25,8 @@
 //! assert!(task.poll().is_ready(), "Task was not ready!");
 //! ```
 
+use core::async_iter::{AsyncIterator, PollNext};
+
 use std::future::Future;
 use std::mem;
 use std::ops;
@@ -32,11 +34,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-use tokio_stream::Stream;
-
 /// Spawn a future into a [`Spawn`] which wraps the future in a mocked executor.
 ///
-/// This can be used to spawn a [`Future`] or a [`Stream`].
+/// This can be used to spawn a [`Future`] or an [`AsyncIterator`].
 ///
 /// For more information, check the module docs.
 pub fn spawn<T>(task: T) -> Spawn<T> {
@@ -165,10 +165,10 @@ impl<T: Future> Spawn<T> {
     }
 }
 
-impl<T: Stream> Spawn<T> {
-    /// If `T` is a [`Stream`] then `poll_next` it. This will handle pinning and the context
-    /// type for the stream.
-    pub fn poll_next(&mut self) -> Poll<Option<T::Item>> {
+impl<T: AsyncIterator> Spawn<T> {
+    /// If `T` is an [`AsyncIterator`] then `poll_next` it. This will handle
+    /// pinning and the context type for the iterator.
+    pub fn poll_next(&mut self) -> PollNext<T::Item> {
         let stream = self.future.as_mut();
         self.task.enter(|cx| stream.poll_next(cx))
     }
@@ -182,11 +182,15 @@ impl<T: Future> Future for Spawn<T> {
     }
 }
 
-impl<T: Stream> Stream for Spawn<T> {
+impl<T: AsyncIterator> AsyncIterator for Spawn<T> {
     type Item = T::Item;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> PollNext<Self::Item> {
         self.future.as_mut().poll_next(cx)
+    }
+
+    fn poll_progress(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.future.as_mut().poll_progress(cx)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

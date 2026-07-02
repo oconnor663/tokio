@@ -1,4 +1,5 @@
 #![allow(clippy::needless_doctest_main)]
+#![feature(async_iterator)]
 #![warn(
     missing_debug_implementations,
     missing_docs,
